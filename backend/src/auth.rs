@@ -4,12 +4,20 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::AppState;
+use crate::{db, AppState};
 
 /// Verified student identity returned by protected routes.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthUser {
+    pub id: String,
+    pub email: Option<String>,
+}
+
+/// Verified identity guaranteed to have role = 'admin' in public.user_roles.
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminUser {
     pub id: String,
     pub email: Option<String>,
 }
@@ -50,7 +58,12 @@ impl FromRequestParts<AppState> for AuthUser {
             .headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| reject(StatusCode::UNAUTHORIZED, "Missing Authorization header. Please log in."))?;
+            .ok_or_else(|| {
+                reject(
+                    StatusCode::UNAUTHORIZED,
+                    "Missing Authorization header. Please log in.",
+                )
+            })?;
 
         let token = auth_header
             .strip_prefix("Bearer ")
@@ -79,7 +92,9 @@ impl FromRequestParts<AppState> for AuthUser {
                 )
             })?;
 
-        if response.status() == StatusCode::UNAUTHORIZED || response.status() == StatusCode::FORBIDDEN {
+        if response.status() == StatusCode::UNAUTHORIZED
+            || response.status() == StatusCode::FORBIDDEN
+        {
             return Err(reject(
                 StatusCode::UNAUTHORIZED,
                 "Your session is invalid or expired. Please log in again.",
@@ -101,6 +116,45 @@ impl FromRequestParts<AppState> for AuthUser {
         })?;
 
         Ok(AuthUser {
+            id: user.id,
+            email: user.email,
+        })
+    }
+}
+
+/// Axum extractor for /api/admin/* routes.
+/// Always verifies the Supabase token AND checks role = 'admin' in public.user_roles.
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = (StatusCode, Json<AuthError>);
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user = AuthUser::from_request_parts(parts, state).await?;
+
+        let pool = state.db_pool.as_ref().ok_or_else(|| {
+            reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Database is not connected, so admin role cannot be verified.",
+            )
+        })?;
+
+        let user_id = Uuid::parse_str(&user.id)
+            .map_err(|_| reject(StatusCode::UNAUTHORIZED, "Invalid user ID in session."))?;
+
+        let role = db::get_user_role(pool, user_id).await.map_err(|_| {
+            reject(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not verify admin role. Make sure db/schema.sql has been run in Supabase.",
+            )
+        })?;
+
+        if role != "admin" {
+            return Err(reject(StatusCode::FORBIDDEN, "Admin access required."));
+        }
+
+        Ok(AdminUser {
             id: user.id,
             email: user.email,
         })

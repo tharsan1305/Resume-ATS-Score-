@@ -1,21 +1,27 @@
 use axum::{
-    extract::{DefaultBodyLimit, Path as AxumPath, State},
-    http::StatusCode,
-    response::Redirect,
-    routing::{get, post},
+    extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State},
+    http::{header, HeaderValue, Method, StatusCode},
+    routing::{any, delete, get, post},
     Json, Router,
 };
-use serde::Serialize;
-use std::path::Path;
-use tower_http::services::ServeDir;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use tower_http::{
+    cors::CorsLayer,
+    services::{ServeDir, ServeFile},
+};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    ai::{self, AiAction, AiRequest, AiResponse, AiStatusResponse},
+    auth::{AdminUser, AuthUser},
     db::{
-        self, AnalysesListResponse, AnalysisDetail, CreateAnalysisRequest, ProfileInput,
-        StudentProfile,
+        self, AiHistoryRecord, AnalysesListResponse, AnalysisDetail, AnalysisWithComparison,
+        CreateAnalysisRequest, CreateJobRequest, DashboardFixes, DashboardStats,
+        DeleteResumeOutcome, JobRecord, ProfileInput, ProgressPoint, ResumeRecord,
+        ResumeTextDetail, StudentProfile, UpdateSuggestionStatusRequest,
     },
+    parser::{self, ExtractionQuality, ResumeFileType, MAX_UPLOAD_BYTES},
     scoring::{self, ScoreRequest, ScoreResponse},
     AppState,
 };
@@ -27,8 +33,26 @@ struct PublicConfig {
 }
 
 #[derive(Serialize)]
+struct MeResponse {
+    id: String,
+    email: Option<String>,
+    role: String,
+}
+
+#[derive(Serialize)]
+struct AdminPingResponse {
+    ok: bool,
+    role: &'static str,
+    user_id: String,
+}
+
+#[derive(Serialize)]
 struct ApiError {
     error: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_analyses_count: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -36,43 +60,131 @@ struct DeleteResponse {
     deleted: bool,
 }
 
+#[derive(Serialize)]
+struct UploadResumeResponse {
+    resume: ResumeRecord,
+    extracted_text: String,
+    quality: ExtractionQuality,
+    stored_in_bucket: bool,
+}
+
+#[derive(Deserialize)]
+struct DeleteResumeQuery {
+    delete_analyses: Option<bool>,
+}
+
 pub fn create_router(state: AppState) -> Router {
-    let frontend_dir = find_frontend_dir();
+    let dist_dir = find_dist_dir();
+    let index_file = dist_dir.join("index.html");
+
+    let origins: Vec<HeaderValue> = state
+        .allowed_origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+
+    let upload_route = Router::new()
+        .route("/api/resumes", post(upload_resume))
+        .route("/api/resumes/upload", post(upload_resume))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 1024 * 1024));
 
     Router::new()
-        .route("/", get(root_redirect))
         .route("/api/health", get(health_check))
         .route("/api/config", get(public_config))
         .route("/api/me", get(get_me))
+        .route("/api/admin/ping", get(admin_ping))
+        // Profile
         .route("/api/profile", get(get_profile).put(save_profile))
+        // Resumes (upload has larger 3 MB limit for 2 MB file + multipart overhead)
+        .route("/api/resumes", get(list_resumes))
+        .merge(upload_route)
+        .route("/api/resumes/{id}", get(get_resume).delete(delete_resume))
+        .route("/api/resumes/{id}/text", get(get_resume_text))
+        .route("/api/resumes/{id}/reprocess", post(reprocess_resume))
+        // Job descriptions
+        .route("/api/jobs", get(list_jobs).post(create_job))
+        // Scoring & analyses
         .route("/api/score", post(score_resume))
         .route("/api/analyses", get(list_analyses).post(create_analysis))
         .route(
             "/api/analyses/{id}",
             get(get_analysis).delete(delete_analysis),
         )
-        // Limit JSON request bodies to 256 KB so oversized payloads are rejected early.
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        // Dashboard data
+        .route("/api/dashboard/stats", get(dashboard_stats))
+        .route("/api/dashboard/progress", get(dashboard_progress))
+        .route("/api/dashboard/fixes", get(dashboard_fixes))
+        // AI Resume Coach
+        .route("/api/ai/status", get(ai_status))
+        .route("/api/ai/config-status", get(ai_status))
+        .route("/api/ai/improve-summary", post(ai_improve_summary))
+        .route("/api/ai/improve-project", post(ai_improve_project))
+        .route("/api/ai/rewrite-projects", post(ai_improve_project))
+        .route("/api/ai/fix-grammar", post(ai_fix_grammar))
+        .route("/api/ai/tailor-resume", post(ai_tailor_resume))
+        .route("/api/ai/analyze-missing-keywords", post(ai_analyze_missing_keywords))
+        .route("/api/ai/improvement-roadmap", post(ai_improvement_roadmap))
+        .route("/api/ai/history", get(ai_list_history))
+        .route("/api/ai/accept-suggestion", post(ai_update_suggestion_status))
+        .route("/api/ai/history/{id}", delete(ai_delete_history))
+        // Return JSON 404 for unknown /api routes instead of falling back to index.html.
+        .route("/api", any(api_not_found))
+        .route("/api/{*path}", any(api_not_found))
+        .layer(cors)
         .with_state(state)
-        .fallback_service(ServeDir::new(frontend_dir))
+        .fallback_service(ServeDir::new(dist_dir).fallback(ServeFile::new(index_file)))
 }
 
-fn find_frontend_dir() -> &'static str {
-    if Path::new("../frontend").is_dir() {
-        "../frontend"
-    } else if Path::new("frontend").is_dir() {
-        "frontend"
-    } else {
-        eprintln!(
-            "Error: Could not find the 'frontend' folder. \
-             Run `cargo run` from inside `ats-checker/backend`."
-        );
-        std::process::exit(1);
+fn find_dist_dir() -> PathBuf {
+    let from_backend = PathBuf::from("../frontend/dist");
+    if from_backend.is_dir() {
+        return from_backend;
     }
+    let from_root = PathBuf::from("frontend/dist");
+    if from_root.is_dir() {
+        return from_root;
+    }
+    eprintln!(
+        "Warning: Could not find 'frontend/dist'. \
+         Run `npm run build` inside `ats-checker/frontend` for production serving. \
+         In dev mode, open the Vite URL (usually http://localhost:5173)."
+    );
+    from_backend
 }
 
 fn api_error(status: StatusCode, message: &'static str) -> (StatusCode, Json<ApiError>) {
-    (status, Json(ApiError { error: message }))
+    (
+        status,
+        Json(ApiError {
+            error: message,
+            code: None,
+            linked_analyses_count: None,
+        }),
+    )
+}
+
+fn api_error_coded(
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+) -> (StatusCode, Json<ApiError>) {
+    (
+        status,
+        Json(ApiError {
+            error: message,
+            code: Some(code),
+            linked_analyses_count: None,
+        }),
+    )
+}
+
+async fn api_not_found() -> (StatusCode, Json<ApiError>) {
+    api_error(StatusCode::NOT_FOUND, "API route not found.")
 }
 
 fn parse_user_uuid(user: &AuthUser) -> Result<Uuid, (StatusCode, Json<ApiError>)> {
@@ -81,8 +193,7 @@ fn parse_user_uuid(user: &AuthUser) -> Result<Uuid, (StatusCode, Json<ApiError>)
 }
 
 fn parse_id_uuid(raw_id: &str) -> Result<Uuid, (StatusCode, Json<ApiError>)> {
-    Uuid::parse_str(raw_id)
-        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "Invalid analysis ID format."))
+    Uuid::parse_str(raw_id).map_err(|_| api_error(StatusCode::BAD_REQUEST, "Invalid ID format."))
 }
 
 fn require_pool<'a>(
@@ -96,16 +207,10 @@ fn require_pool<'a>(
     })
 }
 
-async fn root_redirect() -> Redirect {
-    Redirect::to("/login.html")
-}
-
 async fn health_check() -> &'static str {
     "ok"
 }
 
-/// Sends ONLY the public Supabase Project URL and Publishable key to the frontend.
-/// Never sends secret keys, service_role keys, or DATABASE_URL.
 async fn public_config(State(state): State<AppState>) -> Json<PublicConfig> {
     Json(PublicConfig {
         supabase_url: state.supabase_url,
@@ -113,12 +218,31 @@ async fn public_config(State(state): State<AppState>) -> Json<PublicConfig> {
     })
 }
 
-/// Protected endpoint to verify that the student's Supabase access token is valid.
-async fn get_me(user: AuthUser) -> Json<AuthUser> {
-    Json(user)
+async fn get_me(State(state): State<AppState>, user: AuthUser) -> Json<MeResponse> {
+    let role = match (&state.db_pool, Uuid::parse_str(&user.id)) {
+        (Some(pool), Ok(user_id)) => db::get_user_role(pool, user_id)
+            .await
+            .unwrap_or_else(|_| "student".to_string()),
+        _ => "student".to_string(),
+    };
+
+    Json(MeResponse {
+        id: user.id,
+        email: user.email,
+        role,
+    })
 }
 
-/// Protected endpoint returning only the logged-in student's profile row.
+async fn admin_ping(admin: AdminUser) -> Json<AdminPingResponse> {
+    Json(AdminPingResponse {
+        ok: true,
+        role: "admin",
+        user_id: admin.id,
+    })
+}
+
+/* ---------- Profile ---------- */
+
 async fn get_profile(
     State(state): State<AppState>,
     user: AuthUser,
@@ -134,7 +258,6 @@ async fn get_profile(
     })
 }
 
-/// Protected endpoint creating/updating only the logged-in student's own profile row.
 async fn save_profile(
     State(state): State<AppState>,
     user: AuthUser,
@@ -157,8 +280,337 @@ async fn save_profile(
         })
 }
 
-/// Protected endpoint that scores resume_text against job_description.
-/// Never logs resume contents.
+/* ---------- Resumes (PDF/DOCX Upload + List + Delete) ---------- */
+
+async fn upload_resume(
+    State(state): State<AppState>,
+    user: AuthUser,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<UploadResumeResponse>), (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+
+    let mut file_name = String::new();
+    let mut content_type: Option<String> = None;
+    let mut file_bytes: Vec<u8> = Vec::new();
+    let mut found_file = false;
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("");
+        if name == "file" || name == "resume" {
+            found_file = true;
+            file_name = parser::sanitize_file_name(field.file_name().unwrap_or("resume"));
+            content_type = field.content_type().map(str::to_string);
+            let data = field.bytes().await.map_err(|_| {
+                api_error_coded(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "file_too_large",
+                    "File is too large or could not be read. Maximum size is 2 MB.",
+                )
+            })?;
+            file_bytes = data.to_vec();
+            break;
+        }
+    }
+
+    if !found_file {
+        return Err(api_error_coded(
+            StatusCode::BAD_REQUEST,
+            "missing_file",
+            "No resume file found. Please select a PDF or DOCX file (max 2 MB).",
+        ));
+    }
+
+    let file_type = parser::validate_file(&file_name, content_type.as_deref(), &file_bytes)
+        .map_err(|err| api_error_coded(err.status, err.code, err.message))?;
+
+    let bytes_for_parse = file_bytes.clone();
+    let extraction = tokio::task::spawn_blocking(move || {
+        parser::extract_resume(&bytes_for_parse, file_type)
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to parse resume file."))?
+    .map_err(|err| api_error_coded(err.status, err.code, err.message))?;
+
+    let resume_id = Uuid::new_v4();
+    let storage_key = parser::build_storage_path(user_id, resume_id, &file_name, file_type);
+    let file_size = file_bytes.len() as i32;
+
+    let storage_path = parser::upload_to_private_storage(
+        &state.http,
+        &state.supabase_url,
+        &state.supabase_service_role_key,
+        &state.supabase_storage_bucket,
+        &storage_key,
+        file_type.mime_type(),
+        file_bytes,
+    )
+    .await
+    .map_err(|err| api_error_coded(err.status, err.code, err.message))?;
+
+    let stored_in_bucket = storage_path.is_some();
+
+    let resume = db::create_resume(
+        pool,
+        user_id,
+        resume_id,
+        &file_name,
+        Some(file_type.extension()),
+        &extraction.text,
+        storage_path.as_deref(),
+        Some(file_type.mime_type()),
+        Some(file_size),
+        "completed",
+    )
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save uploaded resume to database.",
+        )
+    })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(UploadResumeResponse {
+            resume,
+            extracted_text: extraction.text,
+            quality: extraction.quality,
+            stored_in_bucket,
+        }),
+    ))
+}
+
+async fn list_resumes(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<ResumeRecord>>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::list_resumes(pool, user_id).await.map(Json).map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load your resumes.")
+    })
+}
+
+async fn get_resume(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<ResumeRecord>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    let resume_id = parse_id_uuid(&raw_id)?;
+
+    match db::get_resume_record(pool, user_id, resume_id).await {
+        Ok(Some(rec)) => Ok(Json(rec)),
+        Ok(None) => Err(api_error(StatusCode::NOT_FOUND, "Resume not found.")),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not load this resume.",
+        )),
+    }
+}
+
+async fn get_resume_text(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<ResumeTextDetail>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    let resume_id = parse_id_uuid(&raw_id)?;
+
+    match db::get_resume_text_detail(pool, user_id, resume_id).await {
+        Ok(Some(detail)) => Ok(Json(detail)),
+        Ok(None) => Err(api_error(StatusCode::NOT_FOUND, "Resume not found.")),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not load extracted resume text.",
+        )),
+    }
+}
+
+async fn reprocess_resume(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<UploadResumeResponse>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    let resume_id = parse_id_uuid(&raw_id)?;
+
+    let (file_name, file_type_str, mime_type, storage_path) =
+        db::get_resume_for_reprocess(pool, user_id, resume_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not look up resume for reprocessing.",
+                )
+            })?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Resume not found."))?;
+
+    let Some(storage_path) = storage_path else {
+        return Err(api_error_coded(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "no_stored_file",
+            "No raw file is archived in private Storage for this resume, so it cannot be reprocessed. Please upload the file again.",
+        ));
+    };
+
+    let bytes = parser::download_from_private_storage(
+        &state.http,
+        &state.supabase_url,
+        &state.supabase_service_role_key,
+        &state.supabase_storage_bucket,
+        &storage_path,
+    )
+    .await
+    .map_err(|err| api_error_coded(err.status, err.code, err.message))?;
+
+    let file_type = match file_type_str.as_deref() {
+        Some("pdf") => ResumeFileType::Pdf,
+        Some("docx") => ResumeFileType::Docx,
+        _ => parser::validate_file(&file_name, mime_type.as_deref(), &bytes)
+            .map_err(|err| api_error_coded(err.status, err.code, err.message))?,
+    };
+
+    let extraction = tokio::task::spawn_blocking(move || parser::extract_resume(&bytes, file_type))
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to parse resume file."))?;
+
+    let extraction = match extraction {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = db::update_resume_extraction(pool, user_id, resume_id, "", "failed").await;
+            return Err(api_error_coded(err.status, err.code, err.message));
+        }
+    };
+
+    let resume = db::update_resume_extraction(
+        pool,
+        user_id,
+        resume_id,
+        &extraction.text,
+        "completed",
+    )
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not update extracted resume text.",
+        )
+    })?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Resume not found."))?;
+
+    Ok(Json(UploadResumeResponse {
+        resume,
+        extracted_text: extraction.text,
+        quality: extraction.quality,
+        stored_in_bucket: true,
+    }))
+}
+
+async fn delete_resume(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+    Query(query): Query<DeleteResumeQuery>,
+) -> Result<Json<DeleteResponse>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    let resume_id = parse_id_uuid(&raw_id)?;
+    let delete_analyses = query.delete_analyses.unwrap_or(false);
+
+    match db::delete_resume_safe(pool, user_id, resume_id, delete_analyses).await {
+        Ok(DeleteResumeOutcome::Deleted(storage_path)) => {
+            if let Some(path) = storage_path {
+                parser::delete_from_private_storage(
+                    &state.http,
+                    &state.supabase_url,
+                    &state.supabase_service_role_key,
+                    &state.supabase_storage_bucket,
+                    &path,
+                )
+                .await;
+            }
+            Ok(Json(DeleteResponse { deleted: true }))
+        }
+        Ok(DeleteResumeOutcome::HasLinkedAnalyses(count)) => Err((
+            StatusCode::CONFLICT,
+            Json(ApiError {
+                error: "This resume is linked to saved ATS analyses. Confirm deletion to remove both the resume and its linked analyses.",
+                code: Some("has_linked_analyses"),
+                linked_analyses_count: Some(count),
+            }),
+        )),
+        Ok(DeleteResumeOutcome::NotFound) => {
+            Err(api_error(StatusCode::NOT_FOUND, "Resume not found."))
+        }
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not delete this resume.",
+        )),
+    }
+}
+
+/* ---------- Jobs ---------- */
+
+async fn create_job(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<CreateJobRequest>,
+) -> Result<(StatusCode, Json<JobRecord>), (StatusCode, Json<ApiError>)> {
+    let desc = payload.description.trim();
+    if desc.is_empty() || desc.chars().count() > scoring::MAX_INPUT_CHARS {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Please provide a job description (max 50,000 characters).",
+        ));
+    }
+    let title = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Untitled Job");
+    if title.chars().count() > 120 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Job title is too long (max 120 characters).",
+        ));
+    }
+
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+
+    db::create_job(pool, user_id, title, desc)
+        .await
+        .map(|job| (StatusCode::CREATED, Json(job)))
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not save job description.",
+            )
+        })
+}
+
+async fn list_jobs(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<JobRecord>>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::list_jobs(pool, user_id).await.map(Json).map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not load saved job descriptions.",
+        )
+    })
+}
+
+/* ---------- Scoring & Analyses ---------- */
+
 async fn score_resume(
     _user: AuthUser,
     Json(payload): Json<ScoreRequest>,
@@ -169,35 +621,62 @@ async fn score_resume(
     }
 }
 
-/// Protected endpoint saving resume, job description, and analysis in ONE transaction.
-/// Computes the score on the server and never logs resume text.
 async fn create_analysis(
     State(state): State<AppState>,
     user: AuthUser,
     Json(payload): Json<CreateAnalysisRequest>,
 ) -> Result<(StatusCode, Json<AnalysisDetail>), (StatusCode, Json<ApiError>)> {
-    let score_result = scoring::score_resume(&payload.resume_text, &payload.job_description)
-        .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
 
-    let file_name = payload
-        .file_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Pasted resume");
-    if file_name.chars().count() > 200 {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "File name is too long (max 200 characters).",
-        ));
-    }
+    let (file_name, resume_text) = match payload.resume_id {
+        Some(rid) => {
+            let (fname, rtext, status) = db::get_resume_text(pool, user_id, rid)
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load resume."))?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Uploaded resume not found."))?;
+            if status != "completed" || rtext.trim().is_empty() {
+                return Err(api_error_coded(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "resume_not_ready",
+                    "This resume has no extracted text yet. Reprocess or upload a readable PDF/DOCX first.",
+                ));
+            }
+            (fname, rtext)
+        }
+        None => {
+            let fname = payload
+                .file_name
+                .as_deref()
+                .map(parser::sanitize_file_name)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Pasted resume".to_string());
+            let rtext = payload.resume_text.unwrap_or_default().trim().to_string();
+            (fname, rtext)
+        }
+    };
 
-    let job_title = payload
-        .job_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Untitled Job");
+    let (job_title, job_description) = match payload.job_id {
+        Some(jid) => {
+            let job = db::get_job(pool, user_id, jid)
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load job."))?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Job description not found."))?;
+            (job.title, job.description)
+        }
+        None => {
+            let jtitle = payload
+                .job_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Untitled Job")
+                .to_string();
+            let jdesc = payload.job_description.unwrap_or_default().trim().to_string();
+            (jtitle, jdesc)
+        }
+    };
+
     if job_title.chars().count() > 120 {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -205,17 +684,19 @@ async fn create_analysis(
         ));
     }
 
-    let pool = require_pool(&state)?;
-    let user_id = parse_user_uuid(&user)?;
+    let score_result = scoring::score_resume(&resume_text, &job_description)
+        .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
 
-    let saved = db::create_analysis(
+    let saved = db::create_analysis_tx(
         pool,
         user_id,
-        file_name,
-        payload.resume_text.trim(),
-        job_title,
-        payload.job_description.trim(),
-        Some(&score_result),
+        payload.resume_id,
+        &file_name,
+        &resume_text,
+        payload.job_id,
+        &job_title,
+        &job_description,
+        &score_result,
     )
     .await
     .map_err(|_| {
@@ -228,38 +709,32 @@ async fn create_analysis(
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
-/// Protected endpoint listing past checks, latest score, and best score for user_id only.
 async fn list_analyses(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Json<AnalysesListResponse>, (StatusCode, Json<ApiError>)> {
     let pool = require_pool(&state)?;
     let user_id = parse_user_uuid(&user)?;
-
     db::list_analyses(pool, user_id).await.map(Json).map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not load saved checks. Make sure db/schema.sql has been run in Supabase.",
+            "Could not load saved checks.",
         )
     })
 }
 
-/// Protected endpoint returning one analysis belonging to user_id only.
 async fn get_analysis(
     State(state): State<AppState>,
     user: AuthUser,
     AxumPath(raw_id): AxumPath<String>,
-) -> Result<Json<AnalysisDetail>, (StatusCode, Json<ApiError>)> {
+) -> Result<Json<AnalysisWithComparison>, (StatusCode, Json<ApiError>)> {
     let pool = require_pool(&state)?;
     let user_id = parse_user_uuid(&user)?;
     let analysis_id = parse_id_uuid(&raw_id)?;
 
-    match db::get_analysis(pool, user_id, analysis_id).await {
+    match db::get_analysis_with_comparison(pool, user_id, analysis_id).await {
         Ok(Some(detail)) => Ok(Json(detail)),
-        Ok(None) => Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Analysis not found.",
-        )),
+        Ok(None) => Err(api_error(StatusCode::NOT_FOUND, "Analysis not found.")),
         Err(_) => Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not load this analysis.",
@@ -267,7 +742,6 @@ async fn get_analysis(
     }
 }
 
-/// Protected endpoint deleting an analysis along with its saved resume and job description.
 async fn delete_analysis(
     State(state): State<AppState>,
     user: AuthUser,
@@ -278,14 +752,447 @@ async fn delete_analysis(
     let analysis_id = parse_id_uuid(&raw_id)?;
 
     match db::delete_analysis(pool, user_id, analysis_id).await {
-        Ok(true) => Ok(Json(DeleteResponse { deleted: true })),
-        Ok(false) => Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Analysis not found.",
-        )),
+        Ok((true, storage_path)) => {
+            if let Some(path) = storage_path {
+                parser::delete_from_private_storage(
+                    &state.http,
+                    &state.supabase_url,
+                    &state.supabase_service_role_key,
+                    &state.supabase_storage_bucket,
+                    &path,
+                )
+                .await;
+            }
+            Ok(Json(DeleteResponse { deleted: true }))
+        }
+        Ok((false, _)) => Err(api_error(StatusCode::NOT_FOUND, "Analysis not found.")),
         Err(_) => Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not delete this analysis.",
         )),
+    }
+}
+
+/* ---------- Dashboard ---------- */
+
+async fn dashboard_stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<DashboardStats>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::get_dashboard_stats(pool, user_id)
+        .await
+        .map(Json)
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load dashboard stats.",
+            )
+        })
+}
+
+async fn dashboard_progress(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<ProgressPoint>>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::get_dashboard_progress(pool, user_id)
+        .await
+        .map(Json)
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load score progress.",
+            )
+        })
+}
+
+async fn dashboard_fixes(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<DashboardFixes>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::get_dashboard_fixes(pool, user_id)
+        .await
+        .map(Json)
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load fixes to do.",
+            )
+        })
+}
+
+/* ---------- AI Resume Coach Endpoints (rate-limited + consent-checked) ---------- */
+
+#[derive(serde::Deserialize)]
+struct HistoryQuery {
+    analysis_id: Option<Uuid>,
+}
+
+async fn ai_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<AiStatusResponse>, (StatusCode, Json<ApiError>)> {
+    let limit = state.ai.rate_limit_per_hour;
+    let (used, tokens_used_last_hour) = match (&state.db_pool, Uuid::parse_str(&user.id)) {
+        (Some(pool), Ok(uid)) => db::get_recent_ai_usage(pool, uid).await.unwrap_or((0, 0)),
+        _ => (0, 0),
+    };
+
+    Ok(Json(AiStatusResponse {
+        configured: state.ai.configured(),
+        model: state.ai.model.clone(),
+        base_url_configured: !state.ai.base_url.trim().is_empty(),
+        limit_per_hour: limit,
+        remaining_calls: (limit - used).max(0),
+        tokens_used_last_hour,
+    }))
+}
+
+async fn run_ai_action(
+    state: AppState,
+    user: AuthUser,
+    action: AiAction,
+    payload: AiRequest,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    if !payload.consent {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Please confirm that your resume text may be sent to the configured AI service before continuing.",
+        ));
+    }
+    if !state.ai.configured() {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AI Not Configured. Add AI_API_KEY in backend/.env and restart the server.",
+        ));
+    }
+
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+
+    let (used, _) = db::get_recent_ai_usage(pool, user_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not check AI rate limit."))?;
+
+    if used >= state.ai.rate_limit_per_hour {
+        return Err(api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "You have reached your hourly AI suggestion limit. Please try again later.",
+        ));
+    }
+
+    // Load resume, job description, and ATS context strictly scoped to user_id.
+    let (resume_text, job_description, ats_context) = match payload.analysis_id {
+        Some(aid) => {
+            let found = db::get_analysis_with_comparison(pool, user_id, aid)
+                .await
+                .map_err(|_| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load analysis.")
+                })?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Analysis not found."))?;
+            let a = found.analysis;
+            let ctx = format!(
+                "Score: {:?}/100\nMissing sections: {}\nMatched keywords: {}\nMissing keywords: {}\nSuggestions: {}",
+                a.score,
+                a.missing_sections.0,
+                a.matched_keywords.0,
+                a.missing_keywords.0,
+                a.suggestions.0
+            );
+            (a.resume_text, a.job_description, ctx)
+        }
+        None => (
+            payload.resume_text.unwrap_or_default(),
+            payload.job_description.unwrap_or_default(),
+            "No saved analysis attached.".to_string(),
+        ),
+    };
+
+    let (items, tokens_used) = ai::generate_coach_items(
+        &state.http,
+        &state.ai,
+        action,
+        &resume_text,
+        &job_description,
+        &ats_context,
+    )
+    .await
+    .map_err(|msg| api_error(StatusCode::BAD_GATEWAY, msg))?;
+
+    let _ = db::record_ai_call(pool, user_id, action.as_str(), tokens_used).await;
+
+    let history_ids: Vec<Uuid> = db::insert_ai_history_items(pool, user_id, payload.analysis_id, &items)
+        .await
+        .map(|rows| rows.into_iter().map(|r| r.id).collect())
+        .unwrap_or_default();
+
+    if let Some(aid) = payload.analysis_id {
+        if let Ok(json_items) = serde_json::to_value(&items) {
+            let _ = db::save_analysis_corrections(pool, user_id, aid, &json_items).await;
+        }
+    }
+
+    let remaining = (state.ai.rate_limit_per_hour - used - 1).max(0);
+
+    Ok(Json(AiResponse {
+        action: action.as_str().to_string(),
+        items,
+        history_ids,
+        tokens_used,
+        note: "Suggestions use your existing text only and do not guarantee passing any employer ATS. Review carefully before copying.",
+        remaining_calls: remaining,
+    }))
+}
+
+async fn ai_improve_summary(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::ImproveSummary, payload).await
+}
+
+async fn ai_improve_project(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::ImproveProject, payload).await
+}
+
+async fn ai_fix_grammar(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::FixGrammar, payload).await
+}
+
+async fn ai_tailor_resume(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::TailorResume, payload).await
+}
+
+async fn ai_analyze_missing_keywords(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::AnalyzeMissingKeywords, payload).await
+}
+
+async fn ai_improvement_roadmap(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<AiRequest>,
+) -> Result<Json<AiResponse>, (StatusCode, Json<ApiError>)> {
+    run_ai_action(state, user, AiAction::ImprovementRoadmap, payload).await
+}
+
+async fn ai_list_history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Query(query): axum::extract::Query<HistoryQuery>,
+) -> Result<Json<Vec<AiHistoryRecord>>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    db::list_ai_history(pool, user_id, query.analysis_id)
+        .await
+        .map(Json)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load AI history."))
+}
+
+async fn ai_update_suggestion_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<UpdateSuggestionStatusRequest>,
+) -> Result<Json<AiHistoryRecord>, (StatusCode, Json<ApiError>)> {
+    let status = payload.status.trim().to_lowercase();
+    if !matches!(status.as_str(), "pending" | "accepted" | "rejected") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Status must be 'pending', 'accepted', or 'rejected'.",
+        ));
+    }
+
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    match db::update_ai_history_status(pool, user_id, payload.id, &status).await {
+        Ok(Some(rec)) => Ok(Json(rec)),
+        Ok(None) => Err(api_error(StatusCode::NOT_FOUND, "Suggestion not found.")),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not update suggestion status.",
+        )),
+    }
+}
+
+async fn ai_delete_history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<DeleteResponse>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let user_id = parse_user_uuid(&user)?;
+    let history_id = parse_id_uuid(&raw_id)?;
+
+    match db::delete_ai_history_item(pool, user_id, history_id).await {
+        Ok(true) => Ok(Json(DeleteResponse { deleted: true })),
+        Ok(false) => Err(api_error(StatusCode::NOT_FOUND, "History item not found.")),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not delete AI history item.",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::AiConfig;
+    use std::time::Duration;
+
+    fn test_state() -> AppState {
+        AppState {
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            supabase_url: "https://example.supabase.co".to_string(),
+            supabase_publishable_key: "sb_publishable_test".to_string(),
+            supabase_service_role_key: String::new(),
+            supabase_storage_bucket: "student-resumes".to_string(),
+            allowed_origins: vec!["http://127.0.0.1:3000".to_string()],
+            ai: AiConfig {
+                api_key: String::new(),
+                base_url: "https://api.openai.com/v1".to_string(),
+                model: "gpt-4o-mini".to_string(),
+                rate_limit_per_hour: 10,
+            },
+            db_pool: None,
+        }
+    }
+
+    async fn spawn_test_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = create_router(test_state());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn health_and_unknown_api_route() {
+        let base = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        let health = client.get(format!("{base}/api/health")).send().await.unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(health.text().await.unwrap(), "ok");
+
+        let unknown = client
+            .get(format!("{base}/api/does-not-exist"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value = unknown.json().await.unwrap();
+        assert!(body.get("error").is_some());
+    }
+
+    #[tokio::test]
+    async fn resume_endpoints_require_auth() {
+        let base = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let sample_id = Uuid::new_v4();
+
+        let upload = client
+            .post(format!("{base}/api/resumes/upload"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(upload.status(), StatusCode::UNAUTHORIZED);
+
+        let list = client
+            .get(format!("{base}/api/resumes"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list.status(), StatusCode::UNAUTHORIZED);
+
+        let get_one = client
+            .get(format!("{base}/api/resumes/{sample_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_one.status(), StatusCode::UNAUTHORIZED);
+
+        let get_text = client
+            .get(format!("{base}/api/resumes/{sample_id}/text"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_text.status(), StatusCode::UNAUTHORIZED);
+
+        let reprocess = client
+            .post(format!("{base}/api/resumes/{sample_id}/reprocess"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reprocess.status(), StatusCode::UNAUTHORIZED);
+
+        let del = client
+            .delete(format!("{base}/api/resumes/{sample_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn extracted_docx_text_scores_deterministically_with_existing_engine() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document><w:body>
+  <w:p><w:r><w:t>Alice Student | alice@example.com | +91 9876543210</w:t></w:r></w:p>
+  <w:p><w:r><w:t>Education</w:t></w:r></w:p>
+  <w:p><w:r><w:t>B.Tech Computer Science, 2026</w:t></w:r></w:p>
+  <w:p><w:r><w:t>Skills</w:t></w:r></w:p>
+  <w:p><w:r><w:t>Rust, PostgreSQL, REST API, Docker, Git</w:t></w:r></w:p>
+  <w:p><w:r><w:t>Projects</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Built an ATS Resume Checker backend using Rust, Axum, PostgreSQL, and REST APIs serving 100+ test requests.</w:t></w:r></w:p>
+</w:body></w:document>"#;
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let bytes = cursor.into_inner();
+        let kind = parser::validate_file("alice.docx", None, &bytes).unwrap();
+        let extracted = parser::extract_resume(&bytes, kind).unwrap();
+
+        let jd = "Required skills: Rust, PostgreSQL, REST API, Docker. Responsibilities: build backend APIs.";
+        let score1 = scoring::score_resume(&extracted.text, jd).unwrap();
+        let score2 = scoring::score_resume(&extracted.text, jd).unwrap();
+
+        assert_eq!(score1.total, score2.total);
+        assert!(score1.total >= 60);
+        assert!(!score1.matched_keywords.is_empty());
     }
 }
