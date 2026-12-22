@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard — ATS Resume Checker</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body data-page="dashboard">
+  <nav class="navbar">
+    <div class="navbar-inner">
+      <a href="/dashboard.html" class="brand">ATS Resume Checker</a>
+      <div class="nav-links">
+        <a href="/dashboard.html" class="nav-link active">Dashboard</a>
+        <a href="/check.html" class="nav-link">New Check</a>
+        <button type="button" id="logout-btn" class="nav-logout">Logout</button>
+        <div id="server-status" class="status-badge status-checking">Checking server...</div>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <header class="page-head">
+      <div>
+        <h1>Welcome back, <span id="welcome-name">Student</span></h1>
+        <p class="subtitle">Track your ATS resume checks and scores in one place.</p>
+      </div>
+      <a href="/check.html" class="btn btn-primary">New check</a>
+    </header>
+
+    <div id="page-error" class="alert alert-error hidden" role="alert"></div>
+    <div id="page-info" class="alert alert-info hidden" role="status"></div>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Student Profile</h2>
+        <span id="profile-status" class="status-badge status-checking">Loading...</span>
+      </div>
+      <div class="profile-grid">
+        <div class="metric-box">
+          <span class="metric-label">Name</span>
+          <span id="profile-name" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Department</span>
+          <span id="profile-dept" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Section</span>
+          <span id="profile-sec" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">SPRN Number</span>
+          <span id="profile-sprn" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Year</span>
+          <span id="profile-year" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Phone Number</span>
+          <span id="profile-phone" class="profile-value">&mdash;</span>
+        </div>
+        <div class="metric-box profile-wide">
+          <span class="metric-label">Email ID</span>
+          <span id="profile-email" class="profile-value">&mdash;</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats-grid">
+      <div class="card stat-card">
+        <span class="metric-label">Latest Score</span>
+        <span id="latest-score" class="stat-value">&mdash;</span>
+        <span class="hint">From your saved checks</span>
+      </div>
+
+      <div class="card stat-card">
+        <span class="metric-label">Best Score</span>
+        <span id="best-score" class="stat-value">&mdash;</span>
+        <span class="hint">Highest saved score</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Past Checks</h2>
+        <span id="checks-count" class="status-badge status-checking">Loading...</span>
+      </div>
+
+      <div id="checks-empty" class="empty-state hidden">
+        <p><strong>No saved checks yet.</strong></p>
+        <p class="subtitle">Click <strong>New check</strong> to analyze a resume and save it here.</p>
+        <a href="/check.html" class="btn btn-primary">New check</a>
+      </div>
+
+      <div id="checks-list" class="checks-list"></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

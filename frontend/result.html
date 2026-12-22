@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Results — ATS Resume Checker</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body data-page="result">
+  <nav class="navbar">
+    <div class="navbar-inner">
+      <a href="/dashboard.html" class="brand">ATS Resume Checker</a>
+      <div class="nav-links">
+        <a href="/dashboard.html" class="nav-link">Dashboard</a>
+        <a href="/check.html" class="nav-link">New Check</a>
+        <button type="button" id="logout-btn" class="nav-logout">Logout</button>
+        <div id="server-status" class="status-badge status-checking">Checking server...</div>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <header class="page-head">
+      <div>
+        <h1 id="result-title">ATS Score Result</h1>
+        <p class="subtitle" id="result-meta">Saved analysis loaded from Supabase PostgreSQL.</p>
+      </div>
+      <div class="actions-inline">
+        <a href="/check.html" class="btn btn-secondary">Run another check</a>
+        <button type="button" id="delete-result-btn" class="btn-danger hidden">Delete</button>
+      </div>
+    </header>
+
+    <div id="page-error" class="alert alert-error hidden" role="alert"></div>
+    <div id="page-info" class="alert alert-info hidden" role="status"></div>
+
+    <!-- Shown when there is no check to display -->
+    <section id="result-empty" class="card hidden">
+      <div class="empty-state">
+        <p><strong>No result to display yet.</strong></p>
+        <p class="subtitle">Run a resume check or pick a past check from your Dashboard.</p>
+        <a href="/check.html" class="btn btn-primary">Go to New Check</a>
+      </div>
+    </section>
+
+    <!-- Shown when a real analysis exists -->
+    <div id="result-content" class="hidden">
+      <section class="card">
+        <div class="results-header">
+          <h2>Estimated ATS Score</h2>
+          <div id="score-total" class="total-score">Not scored yet</div>
+        </div>
+
+        <div id="breakdown-grid" class="breakdown-grid">
+          <div class="metric-box">
+            <span class="metric-label">Keywords &amp; Skills</span>
+            <span class="metric-value"><span id="score-keywords">&mdash;</span> / 50</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Experience &amp; Projects</span>
+            <span class="metric-value"><span id="score-exp-proj">&mdash;</span> / 25</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Required Sections</span>
+            <span class="metric-value"><span id="score-sections">&mdash;</span> / 15</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Wording &amp; Formatting</span>
+            <span class="metric-value"><span id="score-wording">&mdash;</span> / 10</span>
+          </div>
+        </div>
+
+        <div class="results-group">
+          <h3>Matched Keywords</h3>
+          <div id="matched-keywords" class="tag-list"></div>
+        </div>
+
+        <div class="results-group">
+          <h3>Missing Keywords</h3>
+          <div id="missing-keywords" class="tag-list"></div>
+        </div>
+
+        <div class="results-group">
+          <h3>Missing Sections</h3>
+          <div id="missing-sections" class="tag-list"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>"Before" and "After" Corrections</h2>
+          <span class="status-badge status-checking">Coming soon</span>
+        </div>
+        <div id="corrections-list" class="empty-state">
+          <p class="subtitle">
+            AI-powered "Before" and "After" line corrections will be added in Step 6.
+            Corrections will never invent skills, jobs, or achievements.
+          </p>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>Improvement Prompt</h2>
+          <button type="button" id="copy-prompt-btn" class="btn-secondary">Copy prompt</button>
+        </div>
+        <p class="hint">
+          Built from your real missing keywords and missing sections above. (AI-tailored prompt coming in Step 6.)
+        </p>
+        <textarea id="prompt-preview" class="prompt-box" rows="6" readonly></textarea>
+      </section>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
