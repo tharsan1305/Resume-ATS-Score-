@@ -6,6 +6,7 @@ import { IconSpark } from "../components/Icons.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { apiRequest, formatDate, friendlyError } from "../lib/api.js";
+import { keywordNames } from "../lib/keywords.js";
 import {
   SECTION_TITLES,
   TEMPLATE_SECTION_ORDER,
@@ -130,6 +131,12 @@ export default function BuilderPage() {
   const [template, setTemplate] = useState("classic");
   const [content, setContent] = useState(() => blankContent(user?.email || ""));
   const [newSectionTitle, setNewSectionTitle] = useState("");
+  const [selection, setSelection] = useState(null); // { field, start, end, text }
+  const [checkOptions, setCheckOptions] = useState([]);
+  const [tailorCheckId, setTailorCheckId] = useState("");
+  const [tailorKeywords, setTailorKeywords] = useState([]);
+  const [pickedKeywords, setPickedKeywords] = useState([]);
+  const [skillsUsedConfirm, setSkillsUsedConfirm] = useState(false);
 
   const [consent, setConsent] = useState(false);
   const [polishing, setPolishing] = useState("");
@@ -180,11 +187,146 @@ export default function BuilderPage() {
     loadDrafts();
   }, [loadDrafts]);
 
+  // Saved checks feed the keyword picker.
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest("/api/analyses", { token })
+      .then((res) => {
+        if (!cancelled && res.ok && Array.isArray(res.data?.checks)) setCheckOptions(res.data.checks);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
   useEffect(() => {
     if (showHistory) loadVersions(activeId);
   }, [showHistory, activeId, loadVersions]);
 
   const setField = (key, val) => setContent((prev) => ({ ...prev, [key]: val }));
+
+  /** Remembers the passage the student highlighted, so only that passage is rewritten. */
+  const selectionProps = (field) => ({
+    onSelect: (e) => {
+      const { selectionStart: start, selectionEnd: end, value } = e.target;
+      if (end > start) setSelection({ field, start, end, text: value.slice(start, end) });
+      else setSelection((prev) => (prev && prev.field === field ? null : prev));
+    },
+  });
+
+  const rewriteSelection = async () => {
+    if (!selection) return;
+    setError("");
+    if (!consent) {
+      setError("Check the AI disclosure box before polishing text with Groq.");
+      return;
+    }
+    const current = content[selection.field] || "";
+    if (current.slice(selection.start, selection.end) !== selection.text) {
+      setSelection(null);
+      setError("That text changed. Select it again, then rewrite.");
+      return;
+    }
+    setPolishing("selection");
+    try {
+      const res = await apiRequest("/api/builder/ai-polish", {
+        method: "POST",
+        token,
+        body: { kind: "selection", text: selection.text, target_role: content.target_role, consent: true },
+      });
+      if (!res.ok) {
+        setError(friendlyError(res.data?.error, "AI rewrite failed."));
+        return;
+      }
+      const { field, start, end, text } = selection;
+      setContent((prev) => {
+        const now = prev[field] || "";
+        if (now.slice(start, end) !== text) return prev; // text moved while the request ran: leave it alone
+        return { ...prev, [field]: now.slice(0, start) + res.data.polished + now.slice(end) };
+      });
+      setSelection(null);
+      showToast(res.data.note || "Rewrote the selected text.", "success");
+    } finally {
+      setPolishing("");
+    }
+  };
+
+  /** Loads the missing keywords of the chosen saved check. Keywords come only from the stored analysis. */
+  const chooseTailorCheck = async (id) => {
+    setTailorCheckId(id);
+    setPickedKeywords([]);
+    setTailorKeywords([]);
+    if (!id) return;
+    const res = await apiRequest(`/api/analyses/${encodeURIComponent(id)}`, { token });
+    if (!res.ok) {
+      setError(friendlyError(res.data?.error, "Could not load that check."));
+      return;
+    }
+    setTailorKeywords(keywordNames(res.data.missing_keywords));
+  };
+
+  const togglePicked = (k) =>
+    setPickedKeywords((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+
+  /** Rephrases experience (or projects) to use picked keywords only where the text already supports them. */
+  const tailorField = async () => {
+    setError("");
+    if (!consent) {
+      setError("Check the AI disclosure box before polishing text with Groq.");
+      return;
+    }
+    if (pickedKeywords.length === 0) {
+      setError("Pick at least one keyword to tailor against.");
+      return;
+    }
+    const field = content.experience.trim() ? "experience" : content.projects.trim() ? "projects" : "";
+    if (!field) {
+      setError("Write your experience or projects first, so AI can rephrase your real wording.");
+      return;
+    }
+    setPolishing("tailor");
+    try {
+      const res = await apiRequest("/api/builder/ai-polish", {
+        method: "POST",
+        token,
+        body: {
+          kind: "tailor",
+          text: content[field],
+          target_role: content.target_role,
+          keywords: pickedKeywords,
+          consent: true,
+        },
+      });
+      if (!res.ok) {
+        setError(friendlyError(res.data?.error, "Tailoring failed."));
+        return;
+      }
+      setField(field, res.data.polished);
+      showToast("Tailored wording applied. Check every line before you save.", "success");
+    } finally {
+      setPolishing("");
+    }
+  };
+
+  /** Adds picked keywords to Technical Skills, only after the student confirms they have used them. */
+  const addPickedToSkills = () => {
+    setError("");
+    if (!skillsUsedConfirm) {
+      setError("Tick the box confirming you have used these skills.");
+      return;
+    }
+    const existing = content.skills
+      .split(/[,\n]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const toAdd = pickedKeywords.filter((k) => !existing.includes(k.toLowerCase()));
+    if (toAdd.length > 0) {
+      setField("skills", [content.skills.trim(), toAdd.join(", ")].filter(Boolean).join(", "));
+    }
+    setPickedKeywords([]);
+    setSkillsUsedConfirm(false);
+  };
 
   /** Moves a visible section one place up (dir -1) or down (dir 1). Hidden sections keep their saved place. */
   const moveSection = (key, dir) =>
@@ -550,6 +692,98 @@ export default function BuilderPage() {
             </span>
           </label>
 
+          {selection && (
+            <div className="alert" role="status" style={{ marginBottom: "0.75rem" }}>
+              <p className="hint" style={{ margin: 0 }}>
+                Selected in {SECTION_TITLES[selection.field]}: &ldquo;{selection.text.slice(0, 80)}
+                {selection.text.length > 80 ? "…" : ""}&rdquo;
+              </p>
+              <div className="actions" style={{ marginTop: "0.4rem" }}>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={Boolean(polishing)} onClick={rewriteSelection}>
+                  <IconSpark size={14} /> {polishing === "selection" ? "Rewriting..." : "Rewrite selected text"}
+                </button>
+                <button type="button" className="btn-secondary btn-sm" onClick={() => setSelection(null)}>
+                  Clear selection
+                </button>
+              </div>
+            </div>
+          )}
+
+          <fieldset
+            className="form-spacing"
+            style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: "0.6rem", padding: "0.75rem", marginBottom: "1rem" }}
+          >
+            <legend>Job-specific tailoring and keywords</legend>
+            <p className="hint">
+              Pick a saved check to see its missing keywords. AI rephrases only the wording you already have, and adds a
+              keyword only where your text supports it. Skills you have not used are never added unless you confirm.
+            </p>
+            {checkOptions.length === 0 ? (
+              <p className="hint">Run a resume check first to get job keywords.</p>
+            ) : (
+              <div className="field">
+                <label htmlFor="rb-tailor-check">Saved check</label>
+                <select id="rb-tailor-check" value={tailorCheckId} onChange={(e) => chooseTailorCheck(e.target.value)}>
+                  <option value="">Choose a check</option>
+                  {checkOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.job_title || "Untitled job"}
+                      {typeof c.score === "number" ? ` (${c.score}/100)` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {tailorKeywords.length === 0 && tailorCheckId && (
+              <p className="hint">This check has no missing keywords.</p>
+            )}
+            {tailorKeywords.length > 0 && (
+              <>
+                <div className="tag-list" style={{ margin: "0.5rem 0" }}>
+                  {tailorKeywords.map((k) => {
+                    const on = pickedKeywords.includes(k);
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={on}
+                        className={on ? "btn btn-primary btn-sm" : "btn-secondary btn-sm"}
+                        onClick={() => togglePicked(k)}
+                      >
+                        {k}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={Boolean(polishing) || pickedKeywords.length === 0}
+                    onClick={tailorField}
+                  >
+                    {polishing === "tailor" ? "Tailoring..." : "Tailor experience to picked keywords"}
+                  </button>
+                </div>
+                <label className="consent-row" style={{ marginTop: "0.6rem" }}>
+                  <input type="checkbox" checked={skillsUsedConfirm} onChange={(e) => setSkillsUsedConfirm(e.target.checked)} />
+                  <span className="hint">I have actually used the picked skills, so they can go in Technical Skills.</span>
+                </label>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={pickedKeywords.length === 0}
+                    onClick={addPickedToSkills}
+                  >
+                    Add picked skills to Technical Skills
+                  </button>
+                </div>
+              </>
+            )}
+          </fieldset>
+
           <fieldset
             className="form-spacing"
             style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: "0.6rem", padding: "0.75rem", marginBottom: "1rem" }}
@@ -683,6 +917,7 @@ export default function BuilderPage() {
               placeholder="Write 2–3 lines about your background and goals..."
               value={content.summary}
               onChange={(e) => setField("summary", e.target.value)}
+              {...selectionProps("summary")}
             />
           </div>
 
@@ -726,17 +961,29 @@ export default function BuilderPage() {
               placeholder="Project Name — Tech stack\n- What you built and why it mattered"
               value={content.projects}
               onChange={(e) => setField("projects", e.target.value)}
+              {...selectionProps("projects")}
             />
           </div>
 
           <div className="field form-spacing">
-            <label htmlFor="rb-exp">Experience / Internships (optional)</label>
+            <div className="section-head" style={{ marginBottom: "0.25rem" }}>
+              <label htmlFor="rb-exp">Experience / Internships (optional)</label>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={Boolean(polishing)}
+                onClick={() => polishField("experience", "experience")}
+              >
+                <IconSpark size={14} /> {polishing === "experience" ? "Polishing..." : "AI Polish"}
+              </button>
+            </div>
             <textarea
               id="rb-exp"
               rows={4}
               placeholder="Role — Company (Dates)\n- Key contribution"
               value={content.experience}
               onChange={(e) => setField("experience", e.target.value)}
+              {...selectionProps("experience")}
             />
           </div>
 
