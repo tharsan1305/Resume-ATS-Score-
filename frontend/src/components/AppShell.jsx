@@ -1,139 +1,174 @@
-import { useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
-import {
-  IconClose,
-  IconDashboard,
-  IconLogo,
-  IconLogout,
-  IconMenu,
-  IconPlus,
-  IconSpark,
-  IconUser,
-} from "./Icons.jsx";
+import { apiRequest } from "../lib/api.js";
+import { IconLogo } from "./Icons.jsx";
+import MobileSidebarDrawer from "./MobileSidebarDrawer.jsx";
 import ServerStatus from "./ServerStatus.jsx";
+import Sidebar from "./Sidebar.jsx";
+import SidebarToggle from "./SidebarToggle.jsx";
+
+const COLLAPSE_KEY = "ats_sidebar_collapsed";
+const THEME_KEY = "ats_theme";
+
+function readInitialCollapsed() {
+  try {
+    return window.localStorage.getItem(COLLAPSE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readInitialTheme() {
+  try {
+    const saved = window.localStorage.getItem(THEME_KEY);
+    return saved === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
 
 export default function AppShell({ children }) {
-  const { user, signOut } = useAuth();
+  const { user, token, signOut } = useAuth();
   const navigate = useNavigate();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const location = useLocation();
 
-  const handleLogout = async () => {
-    setMenuOpen(false);
+  const [collapsed, setCollapsed] = useState(readInitialCollapsed);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [theme, setTheme] = useState(readInitialTheme);
+  const [recentChecks, setRecentChecks] = useState([]);
+  const [aiStatus, setAiStatus] = useState(null);
+
+  // Persist desktop collapse preference.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSE_KEY, String(collapsed));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [collapsed]);
+
+  // Apply & persist light/dark theme.
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  // Close mobile drawer whenever route changes.
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
+
+  // Ctrl+B / Cmd+B shortcut to collapse or expand sidebar.
+  useEffect(() => {
+    const handleKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setCollapsed((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, []);
+
+  // Load real recent checks & AI status (refreshed when route changes after new checks).
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    Promise.all([
+      apiRequest("/api/analyses", { token }).catch(() => null),
+      apiRequest("/api/ai/status", { token }).catch(() => null),
+    ]).then(([analysesRes, aiRes]) => {
+      if (!active) return;
+      if (analysesRes?.ok && Array.isArray(analysesRes.data?.checks)) {
+        setRecentChecks(analysesRes.data.checks.slice(0, 5));
+      }
+      if (aiRes?.ok && aiRes.data) {
+        setAiStatus(aiRes.data);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [token, location.pathname]);
+
+  const toggleDesktopSidebar = useCallback(() => {
+    setCollapsed((prev) => !prev);
+  }, []);
+
+  const toggleMobileDrawer = useCallback(() => {
+    setMobileOpen((prev) => !prev);
+  }, []);
+
+  const closeMobileDrawer = useCallback(() => {
+    setMobileOpen(false);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setMobileOpen(false);
     await signOut();
     navigate("/login", { replace: true });
-  };
+  }, [signOut, navigate]);
+
+  const isAdmin = user?.role === "admin";
 
   return (
-    <div className="app-shell">
-      {/* Mobile top bar */}
-      <header className="mobile-topbar">
-        <Link to="/dashboard" className="brand-link">
-          <span className="brand-icon">
-            <IconLogo size={20} />
-          </span>
-          <span>ATS Checker</span>
-        </Link>
-        <div className="mobile-topbar-right">
-          <ServerStatus />
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={menuOpen ? "Close menu" : "Open menu"}
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            {menuOpen ? <IconClose /> : <IconMenu />}
-          </button>
-        </div>
-      </header>
+    <div className={`app-shell${collapsed ? " sidebar-is-collapsed" : ""}`}>
+      <Sidebar
+        collapsed={collapsed}
+        onToggle={toggleDesktopSidebar}
+        userEmail={user?.email}
+        isAdmin={isAdmin}
+        recentChecks={recentChecks}
+        aiStatus={aiStatus}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onLogout={handleLogout}
+      />
 
-      {/* Mobile backdrop */}
-      {menuOpen && (
-        <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)} />
-      )}
+      <MobileSidebarDrawer
+        open={mobileOpen}
+        userEmail={user?.email}
+        isAdmin={isAdmin}
+        recentChecks={recentChecks}
+        aiStatus={aiStatus}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onClose={closeMobileDrawer}
+        onLogout={handleLogout}
+      />
 
-      {/* Sidebar */}
-      <aside className={`sidebar${menuOpen ? " open" : ""}`} aria-label="Main navigation">
-        <div className="sidebar-brand">
-          <Link to="/dashboard" className="brand-link" onClick={() => setMenuOpen(false)}>
-            <span className="brand-icon">
-              <IconLogo size={22} />
-            </span>
-            <span>ATS Checker</span>
-          </Link>
-        </div>
-
-        <nav className="sidebar-nav">
-          <NavLink
-            to="/dashboard"
-            className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-            onClick={() => setMenuOpen(false)}
-          >
-            <IconDashboard />
-            <span>Dashboard</span>
-          </NavLink>
-          <NavLink
-            to="/check"
-            className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-            onClick={() => setMenuOpen(false)}
-          >
-            <IconPlus />
-            <span>New Check</span>
-          </NavLink>
-          <NavLink
-            to="/coach"
-            className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-            onClick={() => setMenuOpen(false)}
-          >
-            <IconSpark />
-            <span>AI Resume Coach</span>
-          </NavLink>
-          <NavLink
-            to="/prompts"
-            className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-            onClick={() => setMenuOpen(false)}
-          >
-            <IconSpark />
-            <span>Prompts</span>
-          </NavLink>
-          <NavLink
-            to="/profile"
-            className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-            onClick={() => setMenuOpen(false)}
-          >
-            <IconUser />
-            <span>Profile</span>
-          </NavLink>
-          {user?.role === "admin" && (
-            <NavLink
-              to="/admin"
-              className={({ isActive }) => `sidebar-link${isActive ? " active" : ""}`}
-              onClick={() => setMenuOpen(false)}
-            >
-              <IconDashboard />
-              <span>Admin</span>
-            </NavLink>
-          )}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="sidebar-status">
+      <div className="app-content-area">
+        <header className="app-topbar mobile-only-bar">
+          <div className="app-topbar-left">
+            <SidebarToggle
+              isOpen={mobileOpen}
+              onClick={toggleMobileDrawer}
+              variant="mobile"
+              controlsId="mobile-sidebar-drawer"
+            />
+            <Link to="/dashboard" className="brand-link topbar-brand">
+              <span className="brand-icon brand-icon-sm">
+                <IconLogo size={17} />
+              </span>
+              <span>ATS Checker</span>
+            </Link>
+          </div>
+          <div className="app-topbar-right">
             <ServerStatus />
           </div>
-          {user?.email && <div className="sidebar-user" title={user.email}>{user.email}</div>}
-          <Link to="/privacy" className="sidebar-privacy-link" onClick={() => setMenuOpen(false)}>
-            Privacy &amp; Data
-          </Link>
-          <button type="button" className="sidebar-logout" onClick={handleLogout}>
-            <IconLogout />
-            <span>Logout</span>
-          </button>
-        </div>
-      </aside>
+        </header>
 
-      {/* Main page content */}
-      <main className="app-main">{children}</main>
+        <main className="app-main">{children}</main>
+      </div>
     </div>
   );
 }

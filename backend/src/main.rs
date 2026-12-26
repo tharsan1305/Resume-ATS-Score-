@@ -1,12 +1,18 @@
 mod ai;
+mod ai_provider;
 mod auth;
 mod db;
+mod features;
+mod job_importer;
+mod job_tracker;
 mod parser;
+mod profile;
 mod routes;
 mod scoring;
 mod scoring_taxonomy;
+mod services;
 
-use ai::AiConfig;
+use ai_provider::{AiConfig, EmbeddingConfig};
 use sqlx::PgPool;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -20,6 +26,7 @@ pub struct AppState {
     pub supabase_storage_bucket: String,
     pub allowed_origins: Vec<String>,
     pub ai: AiConfig,
+    pub embeddings: EmbeddingConfig,
     pub db_pool: Option<PgPool>,
 }
 
@@ -90,22 +97,8 @@ async fn main() {
         .trim()
         .to_string();
 
-    let ai = AiConfig {
-        api_key: std::env::var("AI_API_KEY").unwrap_or_default().trim().to_string(),
-        base_url: std::env::var("AI_API_BASE_URL")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".to_string())
-            .trim()
-            .to_string(),
-        model: std::env::var("AI_MODEL")
-            .unwrap_or_else(|_| "gpt-4o-mini".to_string())
-            .trim()
-            .to_string(),
-        rate_limit_per_hour: std::env::var("AI_RATE_LIMIT_PER_HOUR")
-            .ok()
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .filter(|n| *n > 0 && *n <= 500)
-            .unwrap_or(10),
-    };
+    let ai = AiConfig::from_env();
+    let embeddings = EmbeddingConfig::from_env();
 
     let http = match reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -121,6 +114,21 @@ async fn main() {
     let db_pool = db::connect_pool(&database_url).await;
     if let Some(pool) = &db_pool {
         db::ensure_schema(pool).await;
+        db::ensure_rag_schema(pool).await;
+        features::ensure_features_schema(pool).await;
+        job_tracker::ensure_job_tracker_schema(pool).await;
+        profile::ensure_profile_schema(pool).await;
+        if embeddings.configured() {
+            if let Some(dim) = embeddings.dimensions {
+                db::seed_embedding_config_if_empty(
+                    pool,
+                    &embeddings.provider,
+                    &embeddings.model,
+                    dim,
+                )
+                .await;
+            }
+        }
     }
 
     let state = AppState {
@@ -131,6 +139,7 @@ async fn main() {
         supabase_storage_bucket,
         allowed_origins,
         ai,
+        embeddings,
         db_pool,
     };
 
@@ -149,7 +158,13 @@ async fn main() {
     }
     if !state.ai.configured() {
         println!(
-            "Info: AI_API_KEY not set — AI correction endpoints will return 503 until configured."
+            "Info: AI chat provider not fully configured (need AI_API_KEY, AI_API_BASE_URL, and AI_MODEL) — AI endpoints will return 503."
+        );
+    } else {
+        println!(
+            "AI chat provider configured: {} (model: {}).",
+            state.ai.provider.as_str(),
+            state.ai.model
         );
     }
 

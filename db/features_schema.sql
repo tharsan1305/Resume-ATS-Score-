@@ -1,0 +1,109 @@
+-- Student Suite Expansion Migration: Builder, Job Tracker, Mock Interview, Skill Gap, Career Roadmap
+-- Safe to re-run: IF NOT EXISTS / DROP POLICY IF EXISTS.
+-- ALL tables have Row Level Security (RLS) strictly scoped to auth.uid() = user_id.
+
+create extension if not exists pgcrypto;
+
+-- 1. Resume Builder Drafts (never overwrites uploaded originals)
+create table if not exists public.resume_drafts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  title text not null default 'My Resume Draft',
+  template text not null default 'classic' check (template in ('classic', 'modern', 'compact')),
+  content jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 2. Job Application Tracker
+create table if not exists public.job_applications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  company text not null,
+  role text not null,
+  status text not null default 'Saved' check (status in ('Saved', 'Applied', 'Interview', 'Rejected', 'Selected')),
+  deadline text,
+  job_description text not null default '',
+  notes text not null default '',
+  analysis_id uuid references public.analyses (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 3. AI Mock Interview Sessions
+create table if not exists public.mock_interviews (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  job_title text not null default 'Target Role',
+  mode text not null default 'technical' check (mode in ('technical', 'hr')),
+  job_description text not null default '',
+  questions jsonb not null default '[]'::jsonb,
+  evaluations jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- 4. Skill Development Progress Tracker
+create table if not exists public.skill_progress (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  skill text not null,
+  status text not null default 'To Learn' check (status in ('To Learn', 'Learning', 'Learned')),
+  target_role text not null default '',
+  updated_at timestamptz not null default now(),
+  unique (user_id, skill)
+);
+
+-- 5. Personalized Career Roadmaps
+create table if not exists public.career_roadmaps (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  target_role text not null,
+  milestones jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, target_role)
+);
+
+-- Indexes
+create index if not exists idx_resume_drafts_user on public.resume_drafts (user_id, updated_at desc);
+create index if not exists idx_job_apps_user_status on public.job_applications (user_id, status, updated_at desc);
+create index if not exists idx_mock_interviews_user on public.mock_interviews (user_id, created_at desc);
+create index if not exists idx_skill_progress_user on public.skill_progress (user_id, updated_at desc);
+create index if not exists idx_career_roadmaps_user on public.career_roadmaps (user_id, updated_at desc);
+
+-- Row Level Security (strict per-student isolation)
+alter table public.resume_drafts enable row level security;
+alter table public.job_applications enable row level security;
+alter table public.mock_interviews enable row level security;
+alter table public.skill_progress enable row level security;
+alter table public.career_roadmaps enable row level security;
+
+drop policy if exists "Users manage own resume drafts" on public.resume_drafts;
+create policy "Users manage own resume drafts"
+  on public.resume_drafts for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own job applications" on public.job_applications;
+create policy "Users manage own job applications"
+  on public.job_applications for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own mock interviews" on public.mock_interviews;
+create policy "Users manage own mock interviews"
+  on public.mock_interviews for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own skill progress" on public.skill_progress;
+create policy "Users manage own skill progress"
+  on public.skill_progress for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own career roadmaps" on public.career_roadmaps;
+create policy "Users manage own career roadmaps"
+  on public.career_roadmaps for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

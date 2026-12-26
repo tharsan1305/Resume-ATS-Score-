@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export default function ServerStatus() {
+export default function ServerStatus({ compact = false }) {
   const [status, setStatus] = useState("checking");
 
   useEffect(() => {
@@ -19,26 +19,37 @@ export default function ServerStatus() {
     };
   }, []);
 
-  if (status === "ok") {
+  const label =
+    status === "ok"
+      ? "Server online"
+      : status === "error"
+      ? "Server offline"
+      : "Checking server...";
+
+  const stateClass =
+    status === "ok"
+      ? "status-ok"
+      : status === "error"
+      ? "status-error"
+      : "status-checking";
+
+  if (compact) {
     return (
-      <span className="status-badge status-ok">
+      <span
+        className={`status-badge status-compact ${stateClass}`}
+        role="status"
+        aria-label={label}
+        data-tooltip={label}
+      >
         <span className="status-dot" aria-hidden="true" />
-        Server online
       </span>
     );
   }
-  if (status === "error") {
-    return (
-      <span className="status-badge status-error">
-        <span className="status-dot" aria-hidden="true" />
-        Server offline
-      </span>
-    );
-  }
+
   return (
-    <span className="status-badge status-checking">
+    <span className={`status-badge ${stateClass}`} role="status">
       <span className="status-dot" aria-hidden="true" />
-      Checking...
+      {status === "checking" ? "Checking..." : label}
     </span>
   );
 }

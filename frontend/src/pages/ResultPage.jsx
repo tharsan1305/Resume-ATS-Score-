@@ -677,6 +677,16 @@ export default function ResultPage() {
                         <strong>Why:</strong> {String(item.explanation)}
                       </p>
                     )}
+                    {item.missing_info_note && (
+                      <p className="hint" style={{ margin: "0.25rem 0 0", color: "#b45309" }}>
+                        <strong>Note:</strong> {String(item.missing_info_note)}
+                      </p>
+                    )}
+                    {item.unsupported_warning && (
+                      <p className="hint" style={{ margin: "0.25rem 0 0", color: "#b91c1c" }}>
+                        <strong>Check carefully:</strong> This suggestion contains a number not found in your original resume — edit or remove it if it is not true.
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

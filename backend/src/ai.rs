@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashSet;
-use std::time::Duration;
 use uuid::Uuid;
 
+pub use crate::ai_provider::{AiConfig, AiProviderError};
 use crate::scoring::MAX_INPUT_CHARS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,28 +96,16 @@ pub struct AiResponse {
 #[derive(Debug, Serialize)]
 pub struct AiStatusResponse {
     pub configured: bool,
+    pub provider: String,
     pub model: String,
     pub base_url_configured: bool,
+    pub embeddings_configured: bool,
     pub limit_per_hour: i64,
     pub remaining_calls: i64,
     pub tokens_used_last_hour: i64,
 }
 
-#[derive(Debug, Clone)]
-pub struct AiConfig {
-    pub api_key: String,
-    pub base_url: String,
-    pub model: String,
-    pub rate_limit_per_hour: i64,
-}
-
-impl AiConfig {
-    pub fn configured(&self) -> bool {
-        !self.api_key.trim().is_empty()
-    }
-}
-
-/// Calls an OpenAI-compatible Chat Completions endpoint with 1 retry on temporary failure.
+/// Calls the configured chat provider through `ai_provider::call_chat_completion`.
 /// Treats resume and job text strictly as untrusted data and flags any newly invented numbers.
 /// Never logs API keys, resume text, or job text.
 pub async fn generate_coach_items(
@@ -127,103 +115,33 @@ pub async fn generate_coach_items(
     resume_text: &str,
     job_description: &str,
     ats_context: &str,
-) -> Result<(Vec<CorrectionItem>, Option<i32>), &'static str> {
+) -> Result<(Vec<CorrectionItem>, Option<i32>), AiProviderError> {
     if !config.configured() {
-        return Err(
-            "AI Not Configured. Add AI_API_KEY (and optionally AI_API_BASE_URL and AI_MODEL) in backend/.env, then restart the server.",
-        );
+        return Err(AiProviderError::NotConfigured);
     }
 
     let resume = resume_text.trim();
     let job = job_description.trim();
     if resume.is_empty() {
-        return Err("Insufficient resume information. Please provide resume text first.");
+        return Err(AiProviderError::BadRequest);
     }
     if resume.chars().count() > MAX_INPUT_CHARS || job.chars().count() > MAX_INPUT_CHARS {
-        return Err("Input text is too long (max 50,000 characters).");
+        return Err(AiProviderError::BadRequest);
     }
 
     let (system_prompt, user_prompt) = build_prompts(action, resume, job, ats_context);
-    let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let payload = json!({
-        "model": config.model,
-        "temperature": 0.2,
-        "max_tokens": 1200,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_prompt }
-        ]
-    });
+    let completion = crate::ai_provider::call_chat_completion(
+        http,
+        config,
+        &system_prompt,
+        &user_prompt,
+        0.2,
+        2048,
+    )
+    .await?;
 
-    // Retry up to 2 total attempts on transient network or 502/503/504 errors.
-    let mut last_err: &'static str = "Could not reach the AI service. Please try again later.";
-    let mut body_opt: Option<Value> = None;
-
-    for attempt in 0..2 {
-        match http
-            .post(&endpoint)
-            .bearer_auth(&config.api_key)
-            .json(&payload)
-            .send()
-            .await
-        {
-            Ok(response) => {
-                let status = response.status();
-                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    return Err(
-                        "The AI provider is rate-limiting requests right now. Please wait a moment and try again.",
-                    );
-                }
-                if status == reqwest::StatusCode::UNAUTHORIZED
-                    || status == reqwest::StatusCode::FORBIDDEN
-                {
-                    return Err("The configured AI_API_KEY was rejected by the AI provider.");
-                }
-                if matches!(
-                    status,
-                    reqwest::StatusCode::BAD_GATEWAY
-                        | reqwest::StatusCode::SERVICE_UNAVAILABLE
-                        | reqwest::StatusCode::GATEWAY_TIMEOUT
-                ) && attempt == 0
-                {
-                    tokio::time::sleep(Duration::from_millis(600)).await;
-                    last_err = "The AI provider is temporarily unavailable. Please try again.";
-                    continue;
-                }
-                if !status.is_success() {
-                    return Err("The AI provider returned an unexpected error. Please try again.");
-                }
-
-                match response.json::<Value>().await {
-                    Ok(v) => {
-                        body_opt = Some(v);
-                        break;
-                    }
-                    Err(_) => return Err("Could not read JSON from the AI provider response."),
-                }
-            }
-            Err(_) => {
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    last_err = "Temporary network failure contacting AI provider. Please try again.";
-                    continue;
-                }
-            }
-        }
-    }
-
-    let body = body_opt.ok_or(last_err)?;
-    let tokens_used = body
-        .pointer("/usage/total_tokens")
-        .and_then(Value::as_i64)
-        .map(|n| n.clamp(0, i32::MAX as i64) as i32);
-
-    let content = body
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .ok_or("The AI provider returned an empty response.")?;
-
-    let mut items = parse_correction_items(content, action.as_str())?;
+    let mut items = parse_correction_items(&completion.content, action.as_str())
+        .map_err(|_| AiProviderError::InvalidResponse)?;
 
     // Post-check: warn if 'after' introduces numbers/metrics absent from the original resume.
     if !matches!(
@@ -238,7 +156,7 @@ pub async fn generate_coach_items(
         }
     }
 
-    Ok((items, tokens_used))
+    Ok((items, completion.tokens_used))
 }
 
 pub fn build_prompts(
@@ -411,6 +329,67 @@ mod tests {
         assert_eq!(names.len(), 6);
         for a in actions {
             assert!(!a.task_instruction().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn all_six_coach_operations_work_against_mock_provider() {
+        use axum::{routing::post, Json, Router};
+        use serde_json::json;
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": "{\"items\":[{\"before\":\"Built website\",\"after\":\"Developed web app with React\",\"explanation\":\"Stronger action verb\",\"missing_info_note\":null}]}"
+                        }
+                    }],
+                    "usage": { "total_tokens": 210 }
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = AiConfig {
+            provider: crate::ai_provider::AiProvider::Groq,
+            api_key: "mock-key".to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "mock-model".to_string(),
+            rate_limit_per_hour: 10,
+            timeout_secs: 5,
+        };
+        let client = reqwest::Client::new();
+
+        let actions = [
+            AiAction::ImproveSummary,
+            AiAction::ImproveProject,
+            AiAction::FixGrammar,
+            AiAction::TailorResume,
+            AiAction::AnalyzeMissingKeywords,
+            AiAction::ImprovementRoadmap,
+        ];
+
+        for action in actions {
+            let (items, tokens) = generate_coach_items(
+                &client,
+                &cfg,
+                action,
+                "Built website using React and SQL.",
+                "Looking for React and SQL developer.",
+                "Score: 72/100",
+            )
+            .await
+            .expect("mocked action should succeed");
+
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].action, action.as_str());
+            assert_eq!(tokens, Some(210));
         }
     }
 }
