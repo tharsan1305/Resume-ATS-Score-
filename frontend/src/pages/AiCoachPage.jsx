@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import AppShell from "../components/AppShell.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 import { IconCheck, IconCopy, IconSpark } from "../components/Icons.jsx";
@@ -80,14 +80,19 @@ function DiffText({ before, after, mode }) {
 export default function AiCoachPage() {
   const { token } = useAuth();
   const { showToast } = useToast();
+  const navigate = useNavigate();
 
   const [aiStatus, setAiStatus] = useState({
     configured: false,
+    provider: "",
     model: "",
     limit_per_hour: 10,
     remaining_calls: 0,
     tokens_used_last_hour: 0,
   });
+  const [testingConn, setTestingConn] = useState(false);
+  const [connResult, setConnResult] = useState(null);
+  const [rescoring, setRescoring] = useState(false);
   const [checks, setChecks] = useState([]);
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState(null);
@@ -243,6 +248,67 @@ export default function AiCoachPage() {
     }
   };
 
+  const testConnection = async () => {
+    setTestingConn(true);
+    setConnResult(null);
+    setError("");
+    try {
+      const res = await apiRequest("/api/ai/test-connection", {
+        method: "POST",
+        token,
+      });
+      if (!res.ok) {
+        const msg = friendlyError(res.data?.error, "AI connection test failed.");
+        setConnResult({ ok: false, message: msg });
+        return;
+      }
+      setConnResult({
+        ok: true,
+        message: `Connected to ${res.data.provider} (${res.data.model}) in ${res.data.latency_ms} ms${
+          res.data.model_verified ? " — model verified" : ""
+        }.`,
+      });
+      await reloadHistoryAndStatus();
+    } catch (err) {
+      setConnResult({
+        ok: false,
+        message: friendlyError(err?.message, "Could not reach backend to test AI connection."),
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const rescoreDraft = async () => {
+    if (!detail || acceptedItems.length === 0) return;
+    setRescoring(true);
+    setError("");
+    try {
+      const combinedResume = `${detail.resume_text || ""}\n\n${acceptedDraftText}`.trim();
+      const res = await apiRequest("/api/analyses", {
+        method: "POST",
+        token,
+        body: {
+          file_name: `${detail.file_name || "Resume"} (AI draft)`,
+          resume_text: combinedResume,
+          job_title: detail.job_title || "Untitled Job",
+          job_description: detail.job_description || "",
+          run_ai: false,
+        },
+      });
+      if (!res.ok) {
+        setError(friendlyError(res.data?.error, "Could not re-score your draft."));
+        return;
+      }
+      showToast("Re-scored draft with the deterministic ATS engine!", "success");
+      navigate(`/result/${encodeURIComponent(res.data.id)}`);
+    } catch (err) {
+      setError(friendlyError(err?.message, "Could not reach server to re-score draft."));
+    } finally {
+      setRescoring(false);
+    }
+  };
+
   const copyText = async (text, label) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -323,15 +389,19 @@ export default function AiCoachPage() {
           </p>
         </div>
         <span
-          className={`status-badge ${aiStatus.configured ? "status-ok" : "status-checking"}`}
+          className={`status-badge ${
+            loading ? "status-checking" : aiStatus.configured ? "status-ok" : "status-checking"
+          }`}
         >
-          {aiStatus.configured
+          {loading
+            ? "Checking AI..."
+            : aiStatus.configured
             ? `AI Ready (${aiStatus.remaining_calls}/${aiStatus.limit_per_hour} left)`
             : "AI Not Configured"}
         </span>
       </section>
 
-      {!aiStatus.configured && (
+      {!loading && !aiStatus.configured && (
         <div className="alert alert-info" role="status">
           <strong>AI Not Configured:</strong> Live AI calls are disabled until you add{" "}
           <code>AI_API_KEY</code> (plus optional <code>AI_API_BASE_URL</code> and{" "}
@@ -404,10 +474,31 @@ export default function AiCoachPage() {
             </div>
 
             {aiStatus.configured && (
-              <p className="hint" style={{ margin: "0.75rem 0 0" }}>
-                Model: <code>{aiStatus.model}</code> &middot; Tokens used this hour:{" "}
-                <strong>{aiStatus.tokens_used_last_hour}</strong>
-              </p>
+              <div style={{ marginTop: "0.85rem", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.65rem" }}>
+                <p className="hint" style={{ margin: 0 }}>
+                  Provider: <strong>{aiStatus.provider || "openai-compatible"}</strong> &middot; Model:{" "}
+                  <code>{aiStatus.model}</code> &middot; Tokens used this hour:{" "}
+                  <strong>{aiStatus.tokens_used_last_hour}</strong>
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={testingConn || aiStatus.remaining_calls <= 0}
+                  onClick={testConnection}
+                >
+                  {testingConn ? "Testing connection..." : "Test AI Connection"}
+                </button>
+              </div>
+            )}
+
+            {connResult && (
+              <div
+                className={`alert ${connResult.ok ? "alert-info" : "alert-error"}`}
+                role="status"
+                style={{ marginTop: "0.75rem" }}
+              >
+                {connResult.message}
+              </div>
             )}
           </section>
 
@@ -495,17 +586,28 @@ export default function AiCoachPage() {
             <section className="card">
               <div className="section-head">
                 <h2>Accepted Draft Snippets ({acceptedItems.length})</h2>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => copyText(acceptedDraftText, "accepted draft snippets")}
-                >
-                  <IconCopy size={14} /> Copy Draft
-                </button>
+                <div className="actions-inline">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={rescoring || !detail}
+                    onClick={rescoreDraft}
+                  >
+                    {rescoring ? "Re-scoring..." : "Re-score Draft"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => copyText(acceptedDraftText, "accepted draft snippets")}
+                  >
+                    <IconCopy size={14} /> Copy Draft
+                  </button>
+                </div>
               </div>
               <p className="hint" style={{ marginTop: 0 }}>
-                Accepting a suggestion never overwrites your original saved resume. Copy these into
-                a new resume draft when ready.
+                Accepting a suggestion never overwrites your original saved resume. Click{" "}
+                <strong>Re-score Draft</strong> to save a new ATS check using the deterministic
+                engine, or copy these snippets into your own resume file.
               </p>
               <textarea className="prompt-box" rows={6} value={acceptedDraftText} readOnly />
             </section>

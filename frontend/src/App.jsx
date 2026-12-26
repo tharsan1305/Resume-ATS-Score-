@@ -10,7 +10,13 @@ import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
 import ResetPasswordPage from "./pages/ResetPasswordPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import CheckPage from "./pages/CheckPage.jsx";
+import BuilderPage from "./pages/BuilderPage.jsx";
 import AiCoachPage from "./pages/AiCoachPage.jsx";
+import JobTrackerPage from "./pages/JobTrackerPage.jsx";
+import MockInterviewPage from "./pages/MockInterviewPage.jsx";
+import SkillGapPage from "./pages/SkillGapPage.jsx";
+import CareerRoadmapPage from "./pages/CareerRoadmapPage.jsx";
+import AnalyticsPage from "./pages/AnalyticsPage.jsx";
 import PromptsPage from "./pages/PromptsPage.jsx";
 import ProfilePage from "./pages/ProfilePage.jsx";
 import ResultPage from "./pages/ResultPage.jsx";
@@ -28,8 +34,14 @@ function useDocumentTitle() {
     else if (pathname === "/forgot-password") title = "Forgot Password — ATS Resume Checker";
     else if (pathname === "/reset-password") title = "Reset Password — ATS Resume Checker";
     else if (pathname === "/dashboard") title = "Dashboard — ATS Resume Checker";
-    else if (pathname === "/check") title = "New Check — ATS Resume Checker";
+    else if (pathname === "/check") title = "Resume Checker — ATS Resume Checker";
+    else if (pathname === "/builder") title = "AI Resume Builder — ATS Resume Checker";
     else if (pathname === "/coach") title = "AI Resume Coach — ATS Resume Checker";
+    else if (pathname === "/jobs") title = "Job Tracker — ATS Resume Checker";
+    else if (pathname === "/interview") title = "Mock Interview — ATS Resume Checker";
+    else if (pathname === "/skill-gap") title = "Skill Gap Analyzer — ATS Resume Checker";
+    else if (pathname === "/roadmap") title = "Career Roadmap — ATS Resume Checker";
+    else if (pathname === "/analytics") title = "Analytics — ATS Resume Checker";
     else if (pathname === "/prompts") title = "Prompt Library — ATS Resume Checker";
     else if (pathname === "/profile") title = "Profile — ATS Resume Checker";
     else if (pathname === "/result" || pathname.startsWith("/result/")) {
@@ -109,10 +121,58 @@ export default function App() {
         }
       />
       <Route
+        path="/builder"
+        element={
+          <ProtectedRoute>
+            <BuilderPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/coach"
         element={
           <ProtectedRoute>
             <AiCoachPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/jobs"
+        element={
+          <ProtectedRoute>
+            <JobTrackerPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/interview"
+        element={
+          <ProtectedRoute>
+            <MockInterviewPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/skill-gap"
+        element={
+          <ProtectedRoute>
+            <SkillGapPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/roadmap"
+        element={
+          <ProtectedRoute>
+            <CareerRoadmapPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/analytics"
+        element={
+          <ProtectedRoute>
+            <AnalyticsPage />
           </ProtectedRoute>
         }
       />

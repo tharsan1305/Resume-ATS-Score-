@@ -68,6 +68,11 @@ export default function CheckPage() {
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // Optional auto-run AI Resume Coach state
+  const [aiStatus, setAiStatus] = useState({ configured: false, model: "", remaining_calls: 0, limit_per_hour: 10 });
+  const [runAiAuto, setRunAiAuto] = useState(false);
+  const [aiConsent, setAiConsent] = useState(false);
+
   // Resume management list
   const [resumes, setResumes] = useState([]);
   const [resumesLoading, setResumesLoading] = useState(true);
@@ -106,7 +111,36 @@ export default function CheckPage() {
 
   useEffect(() => {
     loadResumes();
-  }, [loadResumes]);
+    apiRequest("/api/ai/status", { token })
+      .then((res) => {
+        if (res.ok && res.data) {
+          setAiStatus(res.data);
+          if (res.data.configured && res.data.remaining_calls > 0) {
+            setRunAiAuto(true);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [loadResumes, token]);
+
+  // Close the saved-resume preview with the Escape key
+  useEffect(() => {
+    if (!previewResume) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") setPreviewResume(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewResume]);
+
+  const countWords = (text) => {
+    const trimmed = text.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  };
+  const resumeWordCount = mode === "upload" ? countWords(extractedText) : countWords(pastedText);
+  const resumeReady = resumeWordCount > 0;
+  const jdWordCount = countWords(jobDescription);
+  const jdReady = jdWordCount >= 40;
 
   const clearUploaded = () => {
     setUploadedResume(null);
@@ -292,12 +326,23 @@ export default function CheckPage() {
       };
     }
 
+    if (runAiAuto && aiStatus.configured && !aiConsent) {
+      setSubmitError(
+        "Please check the AI disclosure box to send your resume text to the AI model, or uncheck automatic AI review."
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await apiRequest("/api/analyses", {
         method: "POST",
         token,
-        body: payload,
+        body: {
+          ...payload,
+          run_ai: Boolean(runAiAuto && aiConsent && aiStatus.configured),
+          ai_consent: Boolean(aiConsent),
+        },
       });
 
       if (res.status === 401) {
@@ -312,7 +357,19 @@ export default function CheckPage() {
         return;
       }
 
-      showToast("Analysis completed and saved!", "success");
+      if (res.data?.ai_auto_status === "completed") {
+        showToast(
+          `Score saved + ${res.data.ai_auto_count || 0} AI suggestion(s) generated!`,
+          "success"
+        );
+      } else if (res.data?.ai_auto_status === "failed" || res.data?.ai_auto_status === "rate_limited") {
+        showToast(
+          friendlyError(res.data.ai_auto_error, "Score saved, but AI review could not run."),
+          "error"
+        );
+      } else {
+        showToast("Analysis completed and saved!", "success");
+      }
       navigate(`/result/${encodeURIComponent(res.data.id)}`);
     } catch (err) {
       setSubmitError(friendlyError(err?.message, "Could not reach the server. Please try again."));
@@ -669,11 +726,15 @@ export default function CheckPage() {
                 id="resume-text-paste"
                 rows={12}
                 placeholder="Paste your plain resume text here (max 50,000 characters)..."
+                maxLength={50000}
                 value={pastedText}
                 onChange={(e) => setPastedText(e.target.value)}
               />
               <span className="hint">
-                {pastedText.length.toLocaleString()} / 50,000 characters
+                {pastedText.length.toLocaleString()} / 50,000 characters • {resumeWordCount} words
+                {resumeReady && resumeWordCount < 150
+                  ? " • Looks short: include all your sections (education, skills, projects, experience)."
+                  : ""}
               </span>
             </div>
           </section>
@@ -705,10 +766,68 @@ export default function CheckPage() {
             <textarea
               id="job-description"
               rows={9}
-              placeholder="Paste the job description here (max 50,000 characters)..."
+              placeholder="Paste the full job posting here: role summary, responsibilities, and requirements (max 50,000 characters)..."
+              maxLength={50000}
               value={jobDescription}
               onChange={(e) => setJobDescription(e.target.value)}
             />
+            <span className="hint">
+              {jobDescription.length.toLocaleString()} / 50,000 characters • {jdWordCount} words
+              {jdWordCount > 0 && !jdReady
+                ? " • Short posting: paste the full description for a more accurate score."
+                : ""}
+            </span>
+          </div>
+
+          {/* Optional AI Model Auto-Check */}
+          <div className="field" style={{ marginTop: "0.75rem" }}>
+            <div className="section-head" style={{ marginBottom: "0.35rem" }}>
+              <label className="consent-row" style={{ margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={runAiAuto}
+                  disabled={!aiStatus.configured || aiStatus.remaining_calls <= 0}
+                  onChange={(e) => {
+                    setRunAiAuto(e.target.checked);
+                    if (!e.target.checked) setAiConsent(false);
+                  }}
+                />
+                <span>
+                  <strong>Also run AI Resume Coach automatically</strong> (generates Before/After suggestions right after scoring)
+                </span>
+              </label>
+              <span className={`status-badge ${aiStatus.configured ? "status-ok" : "status-checking"}`}>
+                {aiStatus.configured
+                  ? `AI ready${aiStatus.model ? ` • ${aiStatus.model}` : ""} (${aiStatus.remaining_calls}/${aiStatus.limit_per_hour} left)`
+                  : "AI not configured"}
+              </span>
+            </div>
+
+            {runAiAuto && aiStatus.configured && (
+              <label className="consent-row" style={{ marginTop: "0.35rem" }}>
+                <input
+                  type="checkbox"
+                  checked={aiConsent}
+                  onChange={(e) => setAiConsent(e.target.checked)}
+                />
+                <span className="hint">
+                  I agree to send my resume and job description text to the configured external AI service (never logged; never invents skills or guarantees passing an ATS).
+                </span>
+              </label>
+            )}
+          </div>
+
+          <div className="hint" aria-live="polite" style={{ marginTop: "0.75rem" }}>
+            <strong>Before you check:</strong>
+            <ul style={{ margin: "0.3rem 0 0", paddingLeft: "1.2rem" }}>
+              <li>
+                {resumeReady ? "✓" : "○"} Resume text {resumeReady ? `ready (${resumeWordCount} words)` : "still missing: upload a file or paste your resume"}
+              </li>
+              <li>
+                {jdReady ? "✓" : "○"} Job description {jdReady ? "ready" : "needs the full posting (about 40+ words)"}
+              </li>
+              <li>○ Job title is optional but helps you find this check later</li>
+            </ul>
           </div>
 
           {submitError && (
@@ -719,7 +838,11 @@ export default function CheckPage() {
 
           <div className="actions">
             <button type="submit" className="btn-primary btn-lg" disabled={submitting || busyUploading}>
-              {submitting ? "Scoring & saving..." : "Check Resume"}
+              {submitting
+                ? runAiAuto && aiConsent && aiStatus.configured
+                  ? "Scoring & running AI check..."
+                  : "Scoring & saving..."
+                : "Check Resume"}
             </button>
             <span className="hint">
               Scores are deterministic estimates only. Both upload and paste use the same ATS engine. Resume contents are never logged.

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::scoring::ScoreResponse;
 
 const SCHEMA_SQL: &str = include_str!("../../db/schema.sql");
+const RAG_SCHEMA_SQL: &str = include_str!("../../db/rag_schema.sql");
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct StudentProfile {
@@ -19,7 +20,18 @@ pub struct StudentProfile {
     pub year: String,
     pub phone_number: String,
     pub email: String,
+    pub college_name: String,
+    pub graduation_year: String,
+    pub location: String,
+    pub target_job_role: String,
+    pub preferred_industry: String,
+    pub preferred_location: String,
+    pub employment_type: String,
+    pub career_objective: String,
+    pub internship_preference: String,
+    pub preferred_tech_stack: String,
     pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +42,26 @@ pub struct ProfileInput {
     pub sprn_number: String,
     pub year: String,
     pub phone_number: String,
+    #[serde(default)]
+    pub college_name: String,
+    #[serde(default)]
+    pub graduation_year: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub target_job_role: String,
+    #[serde(default)]
+    pub preferred_industry: String,
+    #[serde(default)]
+    pub preferred_location: String,
+    #[serde(default)]
+    pub employment_type: String,
+    #[serde(default)]
+    pub career_objective: String,
+    #[serde(default)]
+    pub internship_preference: String,
+    #[serde(default)]
+    pub preferred_tech_stack: String,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -88,6 +120,10 @@ pub struct CreateAnalysisRequest {
     pub resume_text: Option<String>,
     pub job_title: Option<String>,
     pub job_description: Option<String>,
+    #[serde(default)]
+    pub run_ai: Option<bool>,
+    #[serde(default)]
+    pub ai_consent: Option<bool>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -215,6 +251,109 @@ pub async fn ensure_schema(pool: &PgPool) {
     }
 }
 
+/// Applies the idempotent db/rag_schema.sql migration (pgvector + knowledge base tables + RPC).
+/// Never drops tables or overwrites an existing embedding configuration row with a different model.
+pub async fn ensure_rag_schema(pool: &PgPool) {
+    match sqlx::raw_sql(RAG_SCHEMA_SQL).execute(pool).await {
+        Ok(_) => println!(
+            "RAG pgvector schema verified (vector ext, knowledge tables, HNSW index, RPC, and RLS ready)."
+        ),
+        Err(err) => {
+            eprintln!(
+                "Warning: Automatic RAG pgvector schema check could not finish ({}). \
+                 Run db/rag_schema.sql manually in Supabase SQL Editor.",
+                err.to_string().lines().next().unwrap_or("SQL error")
+            );
+        }
+    }
+}
+
+/// Seeds row id=1 in public.ats_embedding_config ONLY if empty, so incompatible models are never silently mixed.
+pub async fn seed_embedding_config_if_empty(
+    pool: &PgPool,
+    provider: &str,
+    model_name: &str,
+    dimensions: usize,
+) {
+    let res = sqlx::query(
+        "INSERT INTO public.ats_embedding_config (id, provider, model_name, dimensions)
+         VALUES (1, $1, $2, $3)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(provider)
+    .bind(model_name)
+    .bind(dimensions as i32)
+    .execute(pool)
+    .await;
+
+    if let Err(err) = res {
+        eprintln!(
+            "Warning: Could not seed ats_embedding_config ({}).",
+            err.to_string().lines().next().unwrap_or("SQL error")
+        );
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RagDbStatus {
+    pub pgvector_ready: bool,
+    pub knowledge_document_count: i64,
+    pub knowledge_chunk_count: i64,
+    pub active_embedding_model: Option<String>,
+    pub active_embedding_dimensions: Option<i32>,
+}
+
+/// Checks live database readiness for pgvector extension, knowledge tables, and similarity RPC.
+pub async fn get_rag_db_status(pool: &PgPool) -> RagDbStatus {
+    let ready: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')
+            AND EXISTS (SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'ats_knowledge_documents')
+            AND EXISTS (SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'ats_knowledge_chunks')
+            AND EXISTS (SELECT 1 FROM pg_proc p
+                        INNER JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'public' AND p.proname = 'match_ats_knowledge_chunks')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+
+    if !ready {
+        return RagDbStatus {
+            pgvector_ready: false,
+            knowledge_document_count: 0,
+            knowledge_chunk_count: 0,
+            active_embedding_model: None,
+            active_embedding_dimensions: None,
+        };
+    }
+
+    let doc_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM public.ats_knowledge_documents")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    let chunk_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM public.ats_knowledge_chunks")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    let cfg: Option<(String, i32)> = sqlx::query_as(
+        "SELECT model_name, dimensions FROM public.ats_embedding_config WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    RagDbStatus {
+        pgvector_ready: true,
+        knowledge_document_count: doc_count,
+        knowledge_chunk_count: chunk_count,
+        active_embedding_model: cfg.as_ref().map(|(m, _)| m.clone()),
+        active_embedding_dimensions: cfg.map(|(_, d)| d),
+    }
+}
+
 pub fn validate_profile_input(input: &ProfileInput) -> Result<(), &'static str> {
     let checks = [
         (input.full_name.trim(), 100, "Please enter your full name (max 100 characters)."),
@@ -234,6 +373,44 @@ pub fn validate_profile_input(input: &ProfileInput) -> Result<(), &'static str> 
     let digit_count = phone.chars().filter(|c| c.is_ascii_digit()).count();
     if digit_count < 7 || digit_count > 15 || phone.chars().count() > 20 {
         return Err("Please enter a valid phone number (7 to 15 digits).");
+    }
+
+    let allowed_years = [
+        "1st Year",
+        "2nd Year",
+        "3rd Year",
+        "4th Year",
+        "Postgraduate",
+        "Graduated",
+    ];
+    if !allowed_years.contains(&input.year.trim()) {
+        return Err("Please select a valid academic year.");
+    }
+
+    let optional_checks = [
+        (input.college_name.trim(), 150, "College / University name is too long (max 150 characters)."),
+        (input.graduation_year.trim(), 20, "Graduation year is too long (max 20 characters)."),
+        (input.location.trim(), 120, "Location is too long (max 120 characters)."),
+        (input.target_job_role.trim(), 120, "Target job role is too long (max 120 characters)."),
+        (input.preferred_industry.trim(), 120, "Preferred industry is too long (max 120 characters)."),
+        (input.preferred_location.trim(), 120, "Preferred location is too long (max 120 characters)."),
+        (input.employment_type.trim(), 40, "Employment type is too long (max 40 characters)."),
+        (input.career_objective.trim(), 1500, "Career objective is too long (max 1500 characters)."),
+        (input.internship_preference.trim(), 120, "Internship preference is too long (max 120 characters)."),
+        (input.preferred_tech_stack.trim(), 500, "Preferred tech stack is too long (max 500 characters)."),
+    ];
+    for (val, max_len, err_msg) in optional_checks {
+        if val.chars().count() > max_len {
+            return Err(err_msg);
+        }
+    }
+
+    let emp = input.employment_type.trim();
+    if !emp.is_empty() {
+        let allowed_emp = ["Internship", "Full-time", "Part-time", "Contract", "Freelance"];
+        if !allowed_emp.contains(&emp) {
+            return Err("Please select a valid employment type.");
+        }
     }
 
     Ok(())
@@ -261,7 +438,11 @@ pub async fn get_profile(
 ) -> Result<Option<StudentProfile>, sqlx::Error> {
     sqlx::query_as::<_, StudentProfile>(
         "SELECT id, user_id, full_name, dept, sec, sprn_number, year, phone_number, email,
-                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+                college_name, graduation_year, location, target_job_role, preferred_industry,
+                preferred_location, employment_type, career_objective, internship_preference,
+                preferred_tech_stack,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
          FROM public.profiles
          WHERE user_id = $1",
     )
@@ -278,9 +459,12 @@ pub async fn upsert_profile(
 ) -> Result<StudentProfile, sqlx::Error> {
     sqlx::query_as::<_, StudentProfile>(
         "INSERT INTO public.profiles (
-            user_id, full_name, dept, sec, sprn_number, year, phone_number, email
+            user_id, full_name, dept, sec, sprn_number, year, phone_number, email,
+            college_name, graduation_year, location, target_job_role, preferred_industry,
+            preferred_location, employment_type, career_objective, internship_preference,
+            preferred_tech_stack, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, now())
          ON CONFLICT (user_id) DO UPDATE SET
             full_name = EXCLUDED.full_name,
             dept = EXCLUDED.dept,
@@ -288,9 +472,24 @@ pub async fn upsert_profile(
             sprn_number = EXCLUDED.sprn_number,
             year = EXCLUDED.year,
             phone_number = EXCLUDED.phone_number,
-            email = EXCLUDED.email
+            email = EXCLUDED.email,
+            college_name = EXCLUDED.college_name,
+            graduation_year = EXCLUDED.graduation_year,
+            location = EXCLUDED.location,
+            target_job_role = EXCLUDED.target_job_role,
+            preferred_industry = EXCLUDED.preferred_industry,
+            preferred_location = EXCLUDED.preferred_location,
+            employment_type = EXCLUDED.employment_type,
+            career_objective = EXCLUDED.career_objective,
+            internship_preference = EXCLUDED.internship_preference,
+            preferred_tech_stack = EXCLUDED.preferred_tech_stack,
+            updated_at = now()
          RETURNING id, user_id, full_name, dept, sec, sprn_number, year, phone_number, email,
-                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at",
+                   college_name, graduation_year, location, target_job_role, preferred_industry,
+                   preferred_location, employment_type, career_objective, internship_preference,
+                   preferred_tech_stack,
+                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at",
     )
     .bind(user_id)
     .bind(input.full_name.trim())
@@ -300,6 +499,16 @@ pub async fn upsert_profile(
     .bind(input.year.trim())
     .bind(input.phone_number.trim())
     .bind(email.trim())
+    .bind(input.college_name.trim())
+    .bind(input.graduation_year.trim())
+    .bind(input.location.trim())
+    .bind(input.target_job_role.trim())
+    .bind(input.preferred_industry.trim())
+    .bind(input.preferred_location.trim())
+    .bind(input.employment_type.trim())
+    .bind(input.career_objective.trim())
+    .bind(input.internship_preference.trim())
+    .bind(input.preferred_tech_stack.trim())
     .fetch_one(pool)
     .await
 }
@@ -1162,6 +1371,16 @@ mod tests {
             sprn_number: "SPRN12345".to_string(),
             year: "3rd Year".to_string(),
             phone_number: "9876543210".to_string(),
+            college_name: String::new(),
+            graduation_year: String::new(),
+            location: String::new(),
+            target_job_role: String::new(),
+            preferred_industry: String::new(),
+            preferred_location: String::new(),
+            employment_type: String::new(),
+            career_objective: String::new(),
+            internship_preference: String::new(),
+            preferred_tech_stack: String::new(),
         }
     }
 
@@ -1190,5 +1409,22 @@ mod tests {
         let mut p = sample_profile();
         p.phone_number = "12345678901234567890".to_string();
         assert!(validate_profile_input(&p).is_err());
+    }
+
+    #[test]
+    fn rag_schema_enables_pgvector_768_and_rls_on_all_four_tables() {
+        assert!(RAG_SCHEMA_SQL.contains("create extension if not exists vector"));
+        assert!(RAG_SCHEMA_SQL.contains("embedding vector(768)"));
+        assert!(RAG_SCHEMA_SQL.contains("match_ats_knowledge_chunks"));
+        assert!(RAG_SCHEMA_SQL.contains("vector_cosine_ops"));
+        for table in [
+            "ats_embedding_config",
+            "ats_knowledge_documents",
+            "ats_knowledge_chunks",
+            "ats_rag_queries",
+        ] {
+            let expected = format!("alter table public.{table} enable row level security");
+            assert!(RAG_SCHEMA_SQL.contains(&expected), "missing RLS on {table}");
+        }
     }
 }

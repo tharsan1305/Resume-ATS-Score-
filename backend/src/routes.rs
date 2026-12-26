@@ -85,7 +85,14 @@ pub fn create_router(state: AppState) -> Router {
 
     let cors = CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
     let upload_route = Router::new()
@@ -119,9 +126,22 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/dashboard/stats", get(dashboard_stats))
         .route("/api/dashboard/progress", get(dashboard_progress))
         .route("/api/dashboard/fixes", get(dashboard_fixes))
+        // Student suite expansion (Builder, Mock Interview, Skill Gap, Roadmap, Analytics)
+        .merge(crate::features::feature_routes())
+        // Career Management / Job Application Tracker
+        .merge(crate::job_tracker::job_tracker_routes())
+        // Student Professional Profile & Developer Portfolio
+        .merge(crate::profile::profile_routes())
         // AI Resume Coach
         .route("/api/ai/status", get(ai_status))
         .route("/api/ai/config-status", get(ai_status))
+        .route("/api/ai/test-connection", post(ai_test_connection))
+        // Admin RAG diagnostics (Stage 2 foundation — AdminUser required)
+        .route("/api/admin/rag/status", get(admin_rag_status))
+        .route(
+            "/api/admin/embedding/test-connection",
+            post(admin_test_embedding_connection),
+        )
         .route("/api/ai/improve-summary", post(ai_improve_summary))
         .route("/api/ai/improve-project", post(ai_improve_project))
         .route("/api/ai/rewrite-projects", post(ai_improve_project))
@@ -239,6 +259,74 @@ async fn admin_ping(admin: AdminUser) -> Json<AdminPingResponse> {
         role: "admin",
         user_id: admin.id,
     })
+}
+
+#[derive(Serialize)]
+struct AdminRagStatusResponse {
+    stage: &'static str,
+    chat_configured: bool,
+    chat_provider: String,
+    chat_model: String,
+    embedding_configured: bool,
+    embedding_provider: String,
+    embedding_model: String,
+    embedding_dimensions: Option<usize>,
+    pgvector_ready: bool,
+    knowledge_document_count: i64,
+    knowledge_chunk_count: i64,
+    active_db_embedding_model: Option<String>,
+    active_db_embedding_dimensions: Option<i32>,
+    note: &'static str,
+}
+
+async fn admin_rag_status(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> Json<AdminRagStatusResponse> {
+    let db_status = match &state.db_pool {
+        Some(pool) => db::get_rag_db_status(pool).await,
+        None => db::RagDbStatus {
+            pgvector_ready: false,
+            knowledge_document_count: 0,
+            knowledge_chunk_count: 0,
+            active_embedding_model: None,
+            active_embedding_dimensions: None,
+        },
+    };
+
+    Json(AdminRagStatusResponse {
+        stage: if db_status.pgvector_ready {
+            "Stage 3 (pgvector schema & similarity search RPC ready; document ingestion starts in Stage 4)"
+        } else {
+            "Stage 2 (run db/rag_schema.sql in Supabase SQL Editor or check DB connection)"
+        },
+        chat_configured: state.ai.configured(),
+        chat_provider: state.ai.provider.as_str().to_string(),
+        chat_model: state.ai.model.clone(),
+        embedding_configured: state.embeddings.configured(),
+        embedding_provider: state.embeddings.provider.clone(),
+        embedding_model: state.embeddings.model.clone(),
+        embedding_dimensions: state.embeddings.dimensions,
+        pgvector_ready: db_status.pgvector_ready,
+        knowledge_document_count: db_status.knowledge_document_count,
+        knowledge_chunk_count: db_status.knowledge_chunk_count,
+        active_db_embedding_model: db_status.active_embedding_model,
+        active_db_embedding_dimensions: db_status.active_embedding_dimensions,
+        note: "Groq chat completion does not automatically provide embeddings. Document ingestion & semantic retrieval activate in Stages 4-6.",
+    })
+}
+
+async fn admin_test_embedding_connection(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> Result<
+    Json<crate::services::embedding_service::EmbeddingConnectionTestResult>,
+    (StatusCode, Json<ApiError>),
+> {
+    crate::services::embedding_service::test_embedding_connection(&state.http, &state.embeddings)
+        .await
+        .map(Json)
+        .map_err(|err| api_error(err.http_status(), err.message()))
 }
 
 /* ---------- Profile ---------- */
@@ -621,11 +709,22 @@ async fn score_resume(
     }
 }
 
+#[derive(Serialize)]
+struct CreateAnalysisResponse {
+    #[serde(flatten)]
+    analysis: AnalysisDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_auto_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_auto_error: Option<&'static str>,
+    ai_auto_count: usize,
+}
+
 async fn create_analysis(
     State(state): State<AppState>,
     user: AuthUser,
     Json(payload): Json<CreateAnalysisRequest>,
-) -> Result<(StatusCode, Json<AnalysisDetail>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<CreateAnalysisResponse>), (StatusCode, Json<ApiError>)> {
     let pool = require_pool(&state)?;
     let user_id = parse_user_uuid(&user)?;
 
@@ -687,7 +786,7 @@ async fn create_analysis(
     let score_result = scoring::score_resume(&resume_text, &job_description)
         .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
 
-    let saved = db::create_analysis_tx(
+    let mut saved = db::create_analysis_tx(
         pool,
         user_id,
         payload.resume_id,
@@ -706,7 +805,85 @@ async fn create_analysis(
         )
     })?;
 
-    Ok((StatusCode::CREATED, Json(saved)))
+    // Optional auto-run of AI Resume Coach (Tailor Resume) when student opted in with consent.
+    // Never fails saving the deterministic ATS score if AI is unavailable or rate-limited.
+    let mut ai_auto_status: Option<&'static str> = None;
+    let mut ai_auto_error: Option<&'static str> = None;
+    let mut ai_auto_count: usize = 0;
+
+    if payload.run_ai.unwrap_or(false) {
+        if !payload.ai_consent.unwrap_or(false) {
+            ai_auto_status = Some("skipped_no_consent");
+        } else if !state.ai.configured() {
+            ai_auto_status = Some("not_configured");
+        } else {
+            let used = db::get_recent_ai_usage(pool, user_id)
+                .await
+                .map(|(c, _)| c)
+                .unwrap_or(state.ai.rate_limit_per_hour);
+            if used >= state.ai.rate_limit_per_hour {
+                ai_auto_status = Some("rate_limited");
+                ai_auto_error = Some("Hourly AI limit reached; your ATS score was still saved.");
+            } else {
+                let ats_context = format!(
+                    "Score: {:?}/100\nMissing sections: {}\nMatched keywords: {}\nMissing keywords: {}\nSuggestions: {}",
+                    saved.score,
+                    saved.missing_sections.0,
+                    saved.matched_keywords.0,
+                    saved.missing_keywords.0,
+                    saved.suggestions.0
+                );
+                match ai::generate_coach_items(
+                    &state.http,
+                    &state.ai,
+                    AiAction::TailorResume,
+                    &resume_text,
+                    &job_description,
+                    &ats_context,
+                )
+                .await
+                {
+                    Ok((items, tokens_used)) => {
+                        let _ = db::record_ai_call(
+                            pool,
+                            user_id,
+                            AiAction::TailorResume.as_str(),
+                            tokens_used,
+                        )
+                        .await;
+                        let _ = db::insert_ai_history_items(pool, user_id, Some(saved.id), &items)
+                            .await;
+                        if let Ok(json_items) = serde_json::to_value(&items) {
+                            let _ = db::save_analysis_corrections(
+                                pool,
+                                user_id,
+                                saved.id,
+                                &json_items,
+                            )
+                            .await;
+                            saved.corrections = sqlx::types::Json(json_items);
+                        }
+                        ai_auto_count = items.len();
+                        ai_auto_status = Some("completed");
+                    }
+                    Err(err) => {
+                        ai_auto_status = Some("failed");
+                        ai_auto_error = Some(err.message());
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateAnalysisResponse {
+            analysis: saved,
+            ai_auto_status,
+            ai_auto_error,
+            ai_auto_count,
+        }),
+    ))
 }
 
 async fn list_analyses(
@@ -845,12 +1022,49 @@ async fn ai_status(
 
     Ok(Json(AiStatusResponse {
         configured: state.ai.configured(),
+        provider: state.ai.provider.as_str().to_string(),
         model: state.ai.model.clone(),
         base_url_configured: !state.ai.base_url.trim().is_empty(),
+        embeddings_configured: state.embeddings.configured(),
         limit_per_hour: limit,
         remaining_calls: (limit - used).max(0),
         tokens_used_last_hour,
     }))
+}
+
+async fn ai_test_connection(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<crate::services::groq_service::ConnectionTestResult>, (StatusCode, Json<ApiError>)>
+{
+    if !state.ai.configured() {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::ai_provider::AiProviderError::NotConfigured.message(),
+        ));
+    }
+
+    // Enforce the same per-user hourly limit if DB is connected so students cannot spam the provider.
+    if let (Some(pool), Ok(user_id)) = (&state.db_pool, Uuid::parse_str(&user.id)) {
+        if let Ok((used, _)) = db::get_recent_ai_usage(pool, user_id).await {
+            if used >= state.ai.rate_limit_per_hour {
+                return Err(api_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "You have reached your hourly AI request limit. Please try again later.",
+                ));
+            }
+        }
+    }
+
+    let result = crate::services::groq_service::test_connection(&state.http, &state.ai)
+        .await
+        .map_err(|err| api_error(err.http_status(), err.message()))?;
+
+    if let (Some(pool), Ok(user_id)) = (&state.db_pool, Uuid::parse_str(&user.id)) {
+        let _ = db::record_ai_call(pool, user_id, "test_connection", result.tokens_used).await;
+    }
+
+    Ok(Json(result))
 }
 
 async fn run_ai_action(
@@ -922,7 +1136,7 @@ async fn run_ai_action(
         &ats_context,
     )
     .await
-    .map_err(|msg| api_error(StatusCode::BAD_GATEWAY, msg))?;
+    .map_err(|err| api_error(err.http_status(), err.message()))?;
 
     let _ = db::record_ai_call(pool, user_id, action.as_str(), tokens_used).await;
 
@@ -1072,10 +1286,20 @@ mod tests {
             supabase_storage_bucket: "student-resumes".to_string(),
             allowed_origins: vec!["http://127.0.0.1:3000".to_string()],
             ai: AiConfig {
+                provider: crate::ai_provider::AiProvider::Groq,
                 api_key: String::new(),
-                base_url: "https://api.openai.com/v1".to_string(),
-                model: "gpt-4o-mini".to_string(),
+                base_url: "https://api.groq.com/openai/v1".to_string(),
+                model: String::new(),
                 rate_limit_per_hour: 10,
+                timeout_secs: 5,
+            },
+            embeddings: crate::ai_provider::EmbeddingConfig {
+                provider: String::new(),
+                api_key: String::new(),
+                base_url: String::new(),
+                model: String::new(),
+                dimensions: None,
+                timeout_secs: 5,
             },
             db_pool: None,
         }
@@ -1157,6 +1381,113 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del.status(), StatusCode::UNAUTHORIZED);
+
+        let ai_test = client
+            .post(format!("{base}/api/ai/test-connection"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ai_test.status(), StatusCode::UNAUTHORIZED);
+
+        let rag_status = client
+            .get(format!("{base}/api/admin/rag/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rag_status.status(), StatusCode::UNAUTHORIZED);
+
+        let emb_test = client
+            .post(format!("{base}/api/admin/embedding/test-connection"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(emb_test.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn profile_endpoints_require_auth() {
+        let base = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let sample_id = Uuid::new_v4();
+
+        for (method, path) in [
+            (Method::GET, "/api/profile".to_string()),
+            (Method::GET, "/api/profile/social-links".to_string()),
+            (Method::GET, "/api/profile/skills".to_string()),
+            (Method::DELETE, format!("/api/profile/skills/{sample_id}")),
+            (Method::GET, "/api/profile/certifications".to_string()),
+            (Method::DELETE, format!("/api/profile/certifications/{sample_id}")),
+            (Method::GET, "/api/profile/projects".to_string()),
+            (Method::DELETE, format!("/api/profile/projects/{sample_id}")),
+            (Method::GET, "/api/profile/experience".to_string()),
+            (Method::DELETE, format!("/api/profile/experience/{sample_id}")),
+            (Method::GET, "/api/profile/completion".to_string()),
+        ] {
+            let resp = client
+                .request(method.clone(), format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "Expected 401 for {method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn job_tracker_endpoints_require_auth() {
+        let base = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let sample_id = Uuid::new_v4();
+        let note_id = Uuid::new_v4();
+        let rem_id = Uuid::new_v4();
+        let event_id = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+
+        for (method, path) in [
+            (Method::GET, "/api/applications".to_string()),
+            (Method::POST, "/api/applications".to_string()),
+            (Method::GET, "/api/applications/analytics".to_string()),
+            (Method::GET, "/api/applications/reminders".to_string()),
+            (Method::GET, "/api/applications/export".to_string()),
+            (Method::POST, "/api/applications/import".to_string()),
+            (Method::GET, format!("/api/applications/{sample_id}")),
+            (Method::PUT, format!("/api/applications/{sample_id}")),
+            (Method::PATCH, format!("/api/applications/{sample_id}/status")),
+            (Method::POST, format!("/api/applications/{sample_id}/confirm")),
+            (Method::DELETE, format!("/api/applications/{sample_id}")),
+            (Method::GET, format!("/api/applications/{sample_id}/history")),
+            (Method::GET, format!("/api/applications/{sample_id}/events")),
+            (Method::POST, format!("/api/applications/{sample_id}/events")),
+            (Method::DELETE, format!("/api/applications/{sample_id}/events/{event_id}")),
+            (Method::GET, format!("/api/applications/{sample_id}/documents")),
+            (Method::POST, format!("/api/applications/{sample_id}/documents")),
+            (Method::DELETE, format!("/api/applications/{sample_id}/documents/{doc_id}")),
+            (Method::GET, format!("/api/applications/{sample_id}/notes")),
+            (Method::POST, format!("/api/applications/{sample_id}/notes")),
+            (Method::PUT, format!("/api/applications/{sample_id}/notes/{note_id}")),
+            (Method::DELETE, format!("/api/applications/{sample_id}/notes/{note_id}")),
+            (Method::GET, format!("/api/applications/{sample_id}/reminders")),
+            (Method::POST, format!("/api/applications/{sample_id}/reminders")),
+            (Method::PUT, format!("/api/applications/{sample_id}/reminders/{rem_id}")),
+            (Method::DELETE, format!("/api/applications/{sample_id}/reminders/{rem_id}")),
+            (Method::POST, format!("/api/applications/{sample_id}/analyze-description")),
+            (Method::POST, format!("/api/applications/{sample_id}/ai-prep")),
+            (Method::POST, format!("/api/applications/{sample_id}/resume-match")),
+        ] {
+            let resp = client
+                .request(method.clone(), format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "Expected 401 for {method} {path}"
+            );
+        }
     }
 
     #[test]
