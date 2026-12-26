@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import AppShell from "../components/AppShell.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 import { IconCheck, IconClose, IconUpload } from "../components/Icons.jsx";
@@ -141,6 +141,23 @@ export default function CheckPage() {
   const resumeReady = resumeWordCount > 0;
   const jdWordCount = countWords(jobDescription);
   const jdReady = jdWordCount >= 40;
+
+  // Opened from Resume Builder ("Check ATS Score"): use that resume's text.
+  const location = useLocation();
+  const [prefillNote, setPrefillNote] = useState("");
+  useEffect(() => {
+    const incoming = location.state?.resumeText;
+    if (typeof incoming === "string" && incoming.trim()) {
+      setMode("paste");
+      setPastedText(incoming);
+      setPrefillNote(
+        `Loaded from Resume Builder: ${location.state.resumeTitle || "your draft"}. Add the job description below, then check.`
+      );
+      window.history.replaceState({}, "");
+    }
+    // Runs once on mount; the location state is read only for this handoff.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const clearUploaded = () => {
     setUploadedResume(null);
@@ -544,6 +561,12 @@ export default function CheckPage() {
           </button>
         </div>
       </div>
+
+      {prefillNote && (
+        <p className="hint" role="status" style={{ margin: "0.5rem 0 0" }}>
+          {prefillNote}
+        </p>
+      )}
 
       {/* Main check form */}
       <form onSubmit={handleSubmit}>

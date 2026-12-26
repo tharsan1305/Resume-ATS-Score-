@@ -3083,7 +3083,26 @@ textarea {
     box-shadow: none !important;
     padding: 0.5in !important;
     position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    color: #111827 !important;
   }
+  /* Keep each section on one page where possible */
+  .resume-paper .paper-section,
+  .resume-paper .paper-header {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .resume-paper h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
+
+/* A4 paper with sensible margins for "Save as PDF" */
+@page {
+  size: A4;
+  margin: 0.5in;
 }
 
 /* =========================================================

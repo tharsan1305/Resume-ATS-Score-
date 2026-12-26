@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppShell from "../components/AppShell.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
@@ -22,6 +22,28 @@ const EMPTY_CONTENT = {
   certifications: "",
 };
 
+const CONTENT_KEYS = Object.keys(EMPTY_CONTENT);
+const AUTOSAVE_DELAY_MS = 2000;
+
+/** Keeps only the known resume fields, in a fixed order, so snapshots compare reliably. */
+function pickContent(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const key of CONTENT_KEYS) {
+    out[key] = typeof src[key] === "string" ? src[key] : "";
+  }
+  return out;
+}
+
+function makeSnapshot(title, template, content) {
+  return JSON.stringify({ title, template, content: pickContent(content) });
+}
+
+/** True when the student has typed something other than the pre-filled email. */
+function hasAnyContent(content) {
+  return CONTENT_KEYS.some((key) => key !== "email" && (content[key] || "").trim() !== "");
+}
+
 function draftToPlainText(c) {
   const parts = [];
   parts.push(c.full_name || "");
@@ -33,6 +55,23 @@ function draftToPlainText(c) {
   if (c.experience) parts.push(`\nEXPERIENCE\n${c.experience}`);
   if (c.certifications) parts.push(`\nCERTIFICATIONS\n${c.certifications}`);
   return parts.filter(Boolean).join("\n").trim();
+}
+
+function saveStatusLabel(status, savedAt) {
+  if (status === "saving") return "Saving…";
+  if (status === "dirty") return "Unsaved changes";
+  if (status === "error") return "Not saved. Click Save Draft to retry.";
+  if (status === "saved" && savedAt) {
+    return `Saved at ${savedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  return "Autosave is on";
+}
+
+function saveStatusClass(status) {
+  if (status === "error") return "status-badge status-err";
+  if (status === "saved") return "status-badge status-ok";
+  if (status === "dirty" || status === "saving") return "status-badge badge-amber";
+  return "status-badge badge-indigo";
 }
 
 export default function BuilderPage() {
@@ -51,28 +90,75 @@ export default function BuilderPage() {
 
   const [consent, setConsent] = useState(false);
   const [polishing, setPolishing] = useState("");
-  const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [error, setError] = useState("");
+
+  // Save state: "idle" | "dirty" | "saving" | "saved" | "error"
+  const [saveStatus, setSaveStatus] = useState("idle");
+  const [savedAt, setSavedAt] = useState(null);
+  const lastSavedRef = useRef(null); // snapshot the server last stored (null = never saved)
+  const savingRef = useRef(false);
+  const timerRef = useRef(null);
+
+  // Version history
+  const [showHistory, setShowHistory] = useState(false);
+  const [versions, setVersions] = useState([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+
+  const snapshot = makeSnapshot(title, template, content);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
 
   const loadDrafts = useCallback(async () => {
     const res = await apiRequest("/api/builder/drafts", { token });
     if (res.ok && Array.isArray(res.data)) setDrafts(res.data);
   }, [token]);
 
+  const loadVersions = useCallback(
+    async (id) => {
+      if (!id) {
+        setVersions([]);
+        return;
+      }
+      setVersionsLoading(true);
+      try {
+        const res = await apiRequest(`/api/builder/drafts/${encodeURIComponent(id)}/versions`, { token });
+        setVersions(res.ok && Array.isArray(res.data) ? res.data : []);
+      } finally {
+        setVersionsLoading(false);
+      }
+    },
+    [token]
+  );
+
   useEffect(() => {
     loadDrafts();
   }, [loadDrafts]);
 
+  useEffect(() => {
+    if (showHistory) loadVersions(activeId);
+  }, [showHistory, activeId, loadVersions]);
+
   const setField = (key, val) => setContent((prev) => ({ ...prev, [key]: val }));
 
-  const saveDraft = async () => {
-    setError("");
+  /**
+   * Saves the draft (creates it on first save, updates it afterwards).
+   * Autosave calls this silently; the Save Draft button calls it with silent = false.
+   * Returns true when the draft is stored, false otherwise.
+   */
+  const persist = async ({ silent = false } = {}) => {
+    if (savingRef.current) return false; // one save at a time; the finished save re-checks for changes
+
     if (!title.trim()) {
-      setError("Please enter a draft title.");
-      return;
+      if (!silent) setError("Please enter a draft title.");
+      return false;
     }
-    setSaving(true);
+    const sent = makeSnapshot(title, template, content);
+    if (silent && sent === lastSavedRef.current) return true; // nothing changed since last save
+
+    savingRef.current = true;
+    setSaveStatus("saving");
+    setError("");
     try {
       const path = activeId
         ? `/api/builder/drafts/${encodeURIComponent(activeId)}`
@@ -80,34 +166,92 @@ export default function BuilderPage() {
       const res = await apiRequest(path, {
         method: activeId ? "PUT" : "POST",
         token,
-        body: { title: title.trim(), template, content },
+        body: { title: title.trim(), template, content: pickContent(content) },
       });
       if (!res.ok) {
-        setError(friendlyError(res.data?.error, "Could not save draft."));
-        return;
+        setSaveStatus("error");
+        setError(
+          friendlyError(
+            res.data?.error,
+            silent ? "Autosave failed. Click Save Draft to retry." : "Could not save draft."
+          )
+        );
+        return false;
       }
-      setActiveId(res.data.id);
-      showToast("Resume draft saved!", "success");
+
+      lastSavedRef.current = sent;
+      const savedId = res.data.id;
+      if (!activeId) setActiveId(savedId);
+      setSavedAt(new Date());
+      setSaveStatus(snapshotRef.current === sent ? "saved" : "dirty");
+      if (!silent) showToast("Resume draft saved!", "success");
       loadDrafts();
+      if (showHistory) loadVersions(savedId);
+
+      // The student kept typing during the save: save the newer text too.
+      if (snapshotRef.current !== sent) {
+        setTimeout(() => persistRef.current({ silent: true }), AUTOSAVE_DELAY_MS);
+      }
+      return true;
+    } catch (err) {
+      setSaveStatus("error");
+      setError(friendlyError(err?.message, "Could not reach the server. Click Save Draft to retry."));
+      return false;
     } finally {
-      setSaving(false);
+      savingRef.current = false;
     }
   };
 
+  // Always call the latest render's save function from timers.
+  const persistRef = useRef(persist);
+  persistRef.current = persist;
+
+  // Autosave: after the student stops typing for a moment, save the draft.
+  useEffect(() => {
+    if (lastSavedRef.current === null) {
+      // A new draft is saved only once the student has entered something.
+      if (!hasAnyContent(content)) return undefined;
+    } else if (snapshot === lastSavedRef.current) {
+      return undefined;
+    }
+    setSaveStatus((prev) => (prev === "saving" ? prev : "dirty"));
+    const timer = setTimeout(() => persistRef.current({ silent: true }), AUTOSAVE_DELAY_MS);
+    timerRef.current = timer;
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot]);
+
   const loadDraft = (d) => {
+    const loadedContent = pickContent(d.content);
+    const loadedTemplate = d.template || "classic";
+    lastSavedRef.current = makeSnapshot(d.title, loadedTemplate, loadedContent);
     setActiveId(d.id);
     setTitle(d.title);
-    setTemplate(d.template || "classic");
-    setContent({ ...EMPTY_CONTENT, ...(d.content || {}) });
+    setTemplate(loadedTemplate);
+    setContent(loadedContent);
+    setSaveStatus("saved");
+    setSavedAt(d.updated_at ? new Date(d.updated_at) : null);
     setError("");
   };
 
   const startNew = () => {
+    lastSavedRef.current = null;
     setActiveId(null);
     setTitle("My Resume Draft");
     setTemplate("classic");
     setContent({ ...EMPTY_CONTENT, email: user?.email || "" });
+    setSaveStatus("idle");
+    setSavedAt(null);
+    setVersions([]);
     setError("");
+  };
+
+  const restoreVersion = (v) => {
+    setTitle(v.title);
+    setTemplate(v.template || "classic");
+    setContent(pickContent(v.content));
+    setError("");
+    showToast("Version loaded. It will be saved automatically.", "success");
   };
 
   const deleteDraft = async () => {
@@ -153,19 +297,21 @@ export default function BuilderPage() {
     }
   };
 
-  const scoreDraft = async () => {
+  /** Saves the latest edits, then opens Resume Check with this resume's text. */
+  const checkAtsScore = async () => {
     const plain = draftToPlainText(content);
     if (!plain) {
-      setError("Fill in your resume content before checking ATS score.");
+      setError("Fill in your resume content before checking the ATS score.");
       return;
     }
-    try {
-      await navigator.clipboard.writeText(plain);
-      showToast("Draft text copied — paste it into Resume Checker!", "success");
-    } catch {
-      // ignore clipboard restriction
+    const saved = await persist({ silent: true });
+    if (!saved) {
+      setError("Could not save this resume before checking. Fix the error above, then try again.");
+      return;
     }
-    navigate("/check");
+    navigate("/check", {
+      state: { resumeText: plain, resumeTitle: title.trim() || "Resume Builder draft" },
+    });
   };
 
   return (
@@ -174,21 +320,26 @@ export default function BuilderPage() {
         <div>
           <h1>AI Resume Builder</h1>
           <p className="subtitle">
-            Build an ATS-friendly resume from scratch with 3 templates, live preview, AI polish, and PDF export.
+            Build an ATS-friendly resume from scratch with 3 templates, live preview, AI polish, version history and
+            autosave.
           </p>
         </div>
         <div className="actions-inline">
           <button type="button" className="btn btn-secondary btn-sm" onClick={startNew}>
             New Draft
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={scoreDraft}>
-            Copy &amp; Check Score
+          <button type="button" className="btn btn-secondary btn-sm" onClick={checkAtsScore}>
+            Check ATS Score
           </button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
             Export PDF
           </button>
         </div>
       </header>
+
+      <p className="hint no-print" style={{ margin: "-0.5rem 0 0.75rem" }}>
+        To save a PDF, click Export PDF and choose &quot;Save as PDF&quot; as the destination in the print dialog.
+      </p>
 
       {error && (
         <div className="alert alert-error no-print" role="alert">
@@ -233,6 +384,9 @@ export default function BuilderPage() {
           <div className="section-head">
             <h2>Resume Details</h2>
             <div className="actions-inline" style={{ flexWrap: "nowrap" }}>
+              <span className={saveStatusClass(saveStatus)} role="status" aria-live="polite">
+                {saveStatusLabel(saveStatus, savedAt)}
+              </span>
               <select
                 aria-label="Template"
                 value={template}
@@ -243,8 +397,14 @@ export default function BuilderPage() {
                 <option value="modern">Modern Indigo</option>
                 <option value="compact">Compact Teal</option>
               </select>
-              <button type="button" className="btn btn-primary btn-sm" style={{ whiteSpace: "nowrap" }} disabled={saving} onClick={saveDraft}>
-                {saving ? "Saving..." : "Save Draft"}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ whiteSpace: "nowrap" }}
+                disabled={saveStatus === "saving"}
+                onClick={() => persist({ silent: false })}
+              >
+                {saveStatus === "saving" ? "Saving..." : "Save Draft"}
               </button>
             </div>
           </div>
@@ -368,7 +528,7 @@ export default function BuilderPage() {
             />
           </div>
 
-          <div className="field">
+          <div className="field form-spacing">
             <label htmlFor="rb-certs">Certifications (optional)</label>
             <textarea
               id="rb-certs"
@@ -377,6 +537,49 @@ export default function BuilderPage() {
               value={content.certifications}
               onChange={(e) => setField("certifications", e.target.value)}
             />
+          </div>
+
+          {/* Version history */}
+          <div className="form-spacing">
+            <div className="section-head" style={{ marginBottom: "0.35rem" }}>
+              <h3>Version history</h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                aria-expanded={showHistory}
+                onClick={() => setShowHistory((v) => !v)}
+              >
+                {showHistory ? "Hide" : "Show"}
+              </button>
+            </div>
+            {showHistory &&
+              (!activeId ? (
+                <p className="hint">Save this draft to start its version history.</p>
+              ) : versionsLoading ? (
+                <div className="skeleton skeleton-line" />
+              ) : versions.length === 0 ? (
+                <p className="hint">
+                  No earlier versions yet. A version is kept each time you save a change.
+                </p>
+              ) : (
+                <div className="checks-list">
+                  {versions.map((v) => (
+                    <div key={v.id} className="check-row">
+                      <div className="check-info">
+                        <span className="check-title">{v.title}</span>
+                        <span className="check-meta">
+                          {formatDate(v.created_at)} • {v.template}
+                        </span>
+                      </div>
+                      <div className="check-right">
+                        <button type="button" className="btn-secondary btn-sm" onClick={() => restoreVersion(v)}>
+                          Restore
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
           </div>
         </section>
 

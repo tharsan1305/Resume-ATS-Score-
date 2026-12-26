@@ -66,6 +66,10 @@ pub fn feature_routes() -> Router<AppState> {
             "/api/builder/drafts/{id}",
             put(update_draft).delete(delete_draft),
         )
+        .route(
+            "/api/builder/drafts/{id}/versions",
+            get(list_draft_versions),
+        )
         .route("/api/builder/ai-polish", post(builder_ai_polish))
         // 2. Job Application Tracker routes moved to crate::job_tracker
         // 3. AI Mock Interview
@@ -224,8 +228,48 @@ async fn update_draft(
     let uid = parse_uid(&user)?;
     let id = parse_id(&raw_id)?;
     let template = valid_template(input.template.as_deref());
+    let content = input.content;
+    let db_err = || err(StatusCode::INTERNAL_SERVER_ERROR, "Could not update draft.");
 
-    sqlx::query_as::<_, ResumeDraft>(
+    // Save the update and its version snapshot in one transaction.
+    let mut tx = pool.begin().await.map_err(|_| db_err())?;
+
+    // 1. Snapshot the currently saved state, but only when this save changes something.
+    sqlx::query(
+        "INSERT INTO public.resume_draft_versions (draft_id, user_id, title, template, content)
+         SELECT id, user_id, title, template, content
+         FROM public.resume_drafts
+         WHERE id = $1 AND user_id = $2
+           AND (title IS DISTINCT FROM $3 OR template IS DISTINCT FROM $4 OR content IS DISTINCT FROM $5)",
+    )
+    .bind(id)
+    .bind(uid)
+    .bind(title)
+    .bind(template)
+    .bind(SqlxJson(content.clone()))
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| db_err())?;
+
+    // 2. Keep only the 30 most recent versions for this draft.
+    sqlx::query(
+        "DELETE FROM public.resume_draft_versions
+         WHERE draft_id = $1 AND user_id = $2
+           AND id NOT IN (
+             SELECT id FROM public.resume_draft_versions
+             WHERE draft_id = $1 AND user_id = $2
+             ORDER BY created_at DESC
+             LIMIT 30
+           )",
+    )
+    .bind(id)
+    .bind(uid)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| db_err())?;
+
+    // 3. Apply the update.
+    let updated = sqlx::query_as::<_, ResumeDraft>(
         "UPDATE public.resume_drafts
          SET title = $3, template = $4, content = $5, updated_at = now()
          WHERE id = $1 AND user_id = $2
@@ -237,12 +281,55 @@ async fn update_draft(
     .bind(uid)
     .bind(title)
     .bind(template)
-    .bind(SqlxJson(input.content))
-    .fetch_optional(pool)
+    .bind(SqlxJson(content))
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Could not update draft."))?
+    .map_err(|_| db_err())?;
+
+    match updated {
+        Some(draft) => {
+            tx.commit().await.map_err(|_| db_err())?;
+            Ok(Json(draft))
+        }
+        None => {
+            let _ = tx.rollback().await;
+            Err(err(StatusCode::NOT_FOUND, "Draft not found."))
+        }
+    }
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct DraftVersion {
+    id: Uuid,
+    title: String,
+    template: String,
+    content: SqlxJson<Value>,
+    created_at: String,
+}
+
+/// Lists the most recent saved versions of one draft (owned by the verified user).
+async fn list_draft_versions(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<Vec<DraftVersion>>, (StatusCode, Json<ApiError>)> {
+    let pool = require_pool(&state)?;
+    let uid = parse_uid(&user)?;
+    let id = parse_id(&raw_id)?;
+    sqlx::query_as::<_, DraftVersion>(
+        "SELECT id, title, template, content,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+         FROM public.resume_draft_versions
+         WHERE draft_id = $1 AND user_id = $2
+         ORDER BY created_at DESC
+         LIMIT 30",
+    )
+    .bind(id)
+    .bind(uid)
+    .fetch_all(pool)
+    .await
     .map(Json)
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Draft not found."))
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Could not load version history."))
 }
 
 async fn delete_draft(

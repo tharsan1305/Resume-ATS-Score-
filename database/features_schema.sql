@@ -107,3 +107,25 @@ create policy "Users manage own career roadmaps"
   on public.career_roadmaps for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- 6. Resume Builder version history (snapshot of a draft before each changed save)
+create table if not exists public.resume_draft_versions (
+  id uuid primary key default gen_random_uuid(),
+  draft_id uuid not null references public.resume_drafts (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  title text not null,
+  template text not null,
+  content jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_resume_draft_versions_draft
+  on public.resume_draft_versions (draft_id, created_at desc);
+
+alter table public.resume_draft_versions enable row level security;
+
+drop policy if exists "Users manage own resume draft versions" on public.resume_draft_versions;
+create policy "Users manage own resume draft versions"
+  on public.resume_draft_versions for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
