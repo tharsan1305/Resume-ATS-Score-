@@ -720,6 +720,19 @@ struct CreateAnalysisResponse {
     ai_auto_count: usize,
 }
 
+/// Trims an optional job detail (company or location) and enforces its maximum length.
+fn optional_job_field(
+    raw: Option<&str>,
+    max_chars: usize,
+    too_long_msg: &'static str,
+) -> Result<String, (StatusCode, Json<ApiError>)> {
+    let value = raw.unwrap_or("").trim();
+    if value.chars().count() > max_chars {
+        return Err(api_error(StatusCode::BAD_REQUEST, too_long_msg));
+    }
+    Ok(value.to_string())
+}
+
 async fn create_analysis(
     State(state): State<AppState>,
     user: AuthUser,
@@ -786,6 +799,16 @@ async fn create_analysis(
     let score_result = scoring::score_resume(&resume_text, &job_description)
         .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
 
+    let job_meta = db::JobMeta {
+        company: optional_job_field(payload.job_company.as_deref(), 120, "Company name is too long (max 120 characters).")?,
+        location: optional_job_field(payload.job_location.as_deref(), 120, "Job location is too long (max 120 characters).")?,
+        url: match payload.job_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => crate::profile::validate_optional_url(raw)
+                .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?,
+            None => String::new(),
+        },
+    };
+
     let mut saved = db::create_analysis_tx(
         pool,
         user_id,
@@ -795,6 +818,7 @@ async fn create_analysis(
         payload.job_id,
         &job_title,
         &job_description,
+        &job_meta,
         &score_result,
     )
     .await

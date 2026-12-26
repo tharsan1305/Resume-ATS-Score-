@@ -77,6 +77,11 @@ create table if not exists public.job_descriptions (
   created_at timestamptz not null default now()
 );
 
+-- Target job details (Phase 2). Safe to re-run on existing databases.
+alter table public.job_descriptions add column if not exists company text not null default '';
+alter table public.job_descriptions add column if not exists location text not null default '';
+alter table public.job_descriptions add column if not exists job_url text not null default '';
+
 -- 5. analyses (links resume + job description; JSONB for breakdown, lists, suggestions, corrections)
 create table if not exists public.analyses (
   id uuid primary key default gen_random_uuid(),

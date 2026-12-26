@@ -47,6 +47,9 @@ export default function CheckPage() {
 
   const [jobTitle, setJobTitle] = useState("");
   const [jobDescription, setJobDescription] = useState("");
+  const [jobCompany, setJobCompany] = useState("");
+  const [jobLocation, setJobLocation] = useState("");
+  const [jobUrl, setJobUrl] = useState("");
 
   // Upload state
   const [dragActive, setDragActive] = useState(false);
@@ -357,6 +360,9 @@ export default function CheckPage() {
         token,
         body: {
           ...payload,
+          job_company: jobCompany.trim(),
+          job_location: jobLocation.trim(),
+          job_url: jobUrl.trim(),
           run_ai: Boolean(runAiAuto && aiConsent && aiStatus.configured),
           ai_consent: Boolean(aiConsent),
         },
@@ -782,6 +788,42 @@ export default function CheckPage() {
               value={jobTitle}
               onChange={(e) => setJobTitle(e.target.value)}
             />
+          </div>
+
+          <div className="input-grid form-spacing">
+            <div className="field">
+              <label htmlFor="job-company">Target Company (optional)</label>
+              <input
+                id="job-company"
+                type="text"
+                maxLength={120}
+                placeholder="e.g., Amazon"
+                value={jobCompany}
+                onChange={(e) => setJobCompany(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="job-location">Job Location (optional)</label>
+              <input
+                id="job-location"
+                type="text"
+                maxLength={120}
+                placeholder="e.g., Bengaluru, India (Remote)"
+                value={jobLocation}
+                onChange={(e) => setJobLocation(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="job-url">Job URL (optional)</label>
+              <input
+                id="job-url"
+                type="url"
+                maxLength={2048}
+                placeholder="https://..."
+                value={jobUrl}
+                onChange={(e) => setJobUrl(e.target.value)}
+              />
+            </div>
           </div>
 
           <div className="field">

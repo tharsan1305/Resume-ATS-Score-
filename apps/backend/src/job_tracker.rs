@@ -2043,6 +2043,7 @@ async fn resume_match(
         None,
         &job_title,
         &jd,
+        &db::JobMeta::default(),
         &score_result,
     )
     .await

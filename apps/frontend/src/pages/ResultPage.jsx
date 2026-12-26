@@ -264,6 +264,19 @@ export default function ResultPage() {
       <header className="page-head">
         <div>
           <h1>{result?.job_title || "ATS Score Result"}</h1>
+          {result && (result.job_company || result.job_location || result.job_url) && (
+            <p className="hint" style={{ margin: "0.25rem 0 0" }}>
+              {[result.job_company, result.job_location].filter(Boolean).join(" • ")}
+              {result.job_url && /^https?:\/\//i.test(result.job_url) && (
+                <>
+                  {(result.job_company || result.job_location) && " • "}
+                  <a href={result.job_url} target="_blank" rel="noopener noreferrer">
+                    View job posting
+                  </a>
+                </>
+              )}
+            </p>
+          )}
           <p className="subtitle">
             {result
               ? [result.file_name || "Pasted resume", formatDate(result.created_at)]

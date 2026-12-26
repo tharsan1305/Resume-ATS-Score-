@@ -121,6 +121,12 @@ pub struct CreateAnalysisRequest {
     pub job_title: Option<String>,
     pub job_description: Option<String>,
     #[serde(default)]
+    pub job_company: Option<String>,
+    #[serde(default)]
+    pub job_location: Option<String>,
+    #[serde(default)]
+    pub job_url: Option<String>,
+    #[serde(default)]
     pub run_ai: Option<bool>,
     #[serde(default)]
     pub ai_consent: Option<bool>,
@@ -131,6 +137,7 @@ pub struct AnalysisSummary {
     pub id: Uuid,
     pub file_name: String,
     pub job_title: String,
+    pub job_company: String,
     pub score: Option<i32>,
     pub created_at: String,
 }
@@ -152,6 +159,9 @@ pub struct AnalysisDetail {
     pub stored_in_bucket: bool,
     pub job_title: String,
     pub job_description: String,
+    pub job_company: String,
+    pub job_location: String,
+    pub job_url: String,
     pub score: Option<i32>,
     pub breakdown: Option<Json<Value>>,
     pub matched_keywords: Json<Value>,
@@ -807,6 +817,14 @@ pub async fn get_job(
 
 /// Saves resume (if new), job description (if new), and analysis in ONE transaction.
 /// Every query strictly uses user_id from the verified Supabase token.
+/// Optional target-job details saved with a new job description.
+#[derive(Debug, Default, Clone)]
+pub struct JobMeta {
+    pub company: String,
+    pub location: String,
+    pub url: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_analysis_tx(
     pool: &PgPool,
@@ -817,6 +835,7 @@ pub async fn create_analysis_tx(
     existing_job_id: Option<Uuid>,
     job_title: &str,
     job_description: &str,
+    job_meta: &JobMeta,
     score_result: &ScoreResponse,
 ) -> Result<AnalysisDetail, sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -847,31 +866,31 @@ pub async fn create_analysis_tx(
         }
     };
 
-    let job_id: Uuid = match existing_job_id {
-        Some(jid) => {
-            let (found,): (Uuid,) = sqlx::query_as(
-                "SELECT id FROM public.job_descriptions WHERE id = $1 AND user_id = $2",
+    // The job row's company, location and URL as stored (an existing job keeps its own values).
+    let (job_id, stored_company, stored_location, stored_url): (Uuid, String, String, String) =
+        match existing_job_id {
+            Some(jid) => sqlx::query_as(
+                "SELECT id, company, location, job_url FROM public.job_descriptions
+                 WHERE id = $1 AND user_id = $2",
             )
             .bind(jid)
             .bind(user_id)
             .fetch_one(&mut *tx)
-            .await?;
-            found
-        }
-        None => {
-            let (jid,): (Uuid,) = sqlx::query_as(
-                "INSERT INTO public.job_descriptions (user_id, title, description)
-                 VALUES ($1, $2, $3)
-                 RETURNING id",
+            .await?,
+            None => sqlx::query_as(
+                "INSERT INTO public.job_descriptions (user_id, title, description, company, location, job_url)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 RETURNING id, company, location, job_url",
             )
             .bind(user_id)
             .bind(job_title)
             .bind(job_description)
+            .bind(&job_meta.company)
+            .bind(&job_meta.location)
+            .bind(&job_meta.url)
             .fetch_one(&mut *tx)
-            .await?;
-            jid
-        }
-    };
+            .await?,
+        };
 
     let score = score_result.total.min(100) as i32;
     let breakdown = Some(Json(serde_json::json!({
@@ -931,6 +950,9 @@ pub async fn create_analysis_tx(
         stored_in_bucket,
         job_title: job_title.to_string(),
         job_description: job_description.to_string(),
+        job_company: stored_company,
+        job_location: stored_location,
+        job_url: stored_url,
         score: Some(score),
         breakdown,
         matched_keywords: matched,
@@ -950,6 +972,7 @@ pub async fn list_analyses(
         "SELECT a.id,
                 r.file_name,
                 j.title AS job_title,
+                j.company AS job_company,
                 a.score,
                 to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
          FROM public.analyses a
@@ -986,6 +1009,9 @@ pub async fn get_analysis_with_comparison(
                 (r.storage_path IS NOT NULL) AS stored_in_bucket,
                 j.title AS job_title,
                 j.description AS job_description,
+                j.company AS job_company,
+                j.location AS job_location,
+                j.job_url AS job_url,
                 a.score,
                 a.breakdown,
                 a.matched_keywords,
