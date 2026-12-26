@@ -1,0 +1,12 @@
+{
+  "name": "ats-database-validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "node validate.mjs"
+  },
+  "dependencies": {
+    "embedded-postgres": "^17.6.0-beta.15",
+    "pg": "^8.23.1"
+  }
+}

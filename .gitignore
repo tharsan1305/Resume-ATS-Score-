@@ -24,3 +24,8 @@ apps/frontend/.env.*
 *.log
 .DS_Store
 Thumbs.db
+
+# Test output
+database/validate/.pgdata/
+apps/frontend/test-results/
+apps/frontend/playwright-report/

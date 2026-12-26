@@ -12,6 +12,10 @@ export default defineConfig({
       },
     },
   },
+  // Unit tests only. Browser flows in e2e/ run under Playwright.
+  test: {
+    include: ["src/**/*.test.{js,jsx}"],
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,
