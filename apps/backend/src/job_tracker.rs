@@ -983,6 +983,21 @@ async fn create_application(
         }
     }
 
+    if let Some(rid) = input.resume_used_id {
+        let owned: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM public.resumes WHERE id = $1 AND user_id = $2",
+        )
+        .bind(rid)
+        .bind(uid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Could not verify selected resume."))?;
+        if owned.is_none() {
+            let _ = tx.rollback().await;
+            return Err(err(StatusCode::BAD_REQUEST, "Selected resume not found."));
+        }
+    }
+
     let insert_sql = format!(
         "INSERT INTO public.job_applications (
             user_id, company, role, status, deadline, applied_date,
@@ -1102,6 +1117,21 @@ async fn update_application(
         if owned.is_none() {
             let _ = tx.rollback().await;
             return Err(err(StatusCode::BAD_REQUEST, "Linked analysis not found."));
+        }
+    }
+
+    if let Some(rid) = input.resume_used_id {
+        let owned: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM public.resumes WHERE id = $1 AND user_id = $2",
+        )
+        .bind(rid)
+        .bind(uid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Could not verify selected resume."))?;
+        if owned.is_none() {
+            let _ = tx.rollback().await;
+            return Err(err(StatusCode::BAD_REQUEST, "Selected resume not found."));
         }
     }
 

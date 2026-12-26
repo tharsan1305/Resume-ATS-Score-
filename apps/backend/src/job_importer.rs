@@ -79,6 +79,24 @@ fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
         || ip.is_multicast()
 }
 
+/// Returns true for any IP address that must never be fetched (private, loopback, link-local, etc.).
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ipv4(v4);
+            }
+            let seg0 = v6.segments()[0];
+            // fc00::/7 unique local, fe80::/10 link-local
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn is_blocked_host(host: &str) -> bool {
     let h = host.trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
     if h.is_empty()
@@ -222,24 +240,107 @@ pub fn parse_robots_allows(robots_txt: &str, path: &str) -> bool {
     }
 }
 
+/// Resolves the host via DNS and rejects any private, loopback, link-local, or reserved IP
+/// (prevents DNS rebinding / `localtest.me` SSRF).
+async fn resolve_public_socket_addr(
+    url: &str,
+) -> Result<(String, std::net::SocketAddr), &'static str> {
+    let Some((scheme, authority, _)) = split_scheme_and_authority(url) else {
+        return Err("Invalid URL.");
+    };
+    let default_port: u16 = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    };
+    let (host, port) = if authority.starts_with('[') {
+        if let Some((h, p)) = authority.rsplit_once("]:") {
+            let port_num = p.parse::<u16>().unwrap_or(default_port);
+            (h.trim_start_matches('[').to_string(), port_num)
+        } else {
+            (authority.trim_matches(['[', ']']).to_string(), default_port)
+        }
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h.to_string(), p.parse::<u16>().unwrap_or(default_port))
+    } else {
+        (authority.to_string(), default_port)
+    };
+
+    let addrs = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| "Could not resolve host for this job URL.")?;
+
+    let mut chosen: Option<std::net::SocketAddr> = None;
+    for addr in addrs {
+        if is_blocked_ip(addr.ip()) {
+            return Err("Resolved IP address is private or reserved and cannot be imported.");
+        }
+        if chosen.is_none() {
+            chosen = Some(addr);
+        }
+    }
+
+    let addr = chosen.ok_or("No public IP address found for this host.")?;
+    Ok((host, addr))
+}
+
+/// Performs an SSRF-safe HTTP GET with `Policy::none()` and pinned DNS resolution on every hop
+/// (up to 3 redirects, re-validating URL + resolved IP on each hop).
+async fn safe_public_get(
+    raw_url: &str,
+    timeout: Duration,
+) -> Result<reqwest::Response, &'static str> {
+    let mut current = validate_public_import_url(raw_url)?;
+
+    for _hop in 0..=3 {
+        let (host, addr) = resolve_public_socket_addr(&current).await?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .resolve(&host, addr)
+            .build()
+            .map_err(|_| "Could not initialize HTTP client.")?;
+
+        let resp = client
+            .get(&current)
+            .header(USER_AGENT, "ATSResumeCheckerJobImporter/1.0")
+            .send()
+            .await
+            .map_err(|_| "Could not reach the job posting URL.")?;
+
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("Redirect missing Location header.")?;
+
+            let base = reqwest::Url::parse(&current).map_err(|_| "Invalid base URL.")?;
+            let next_url = base
+                .join(loc)
+                .map_err(|_| "Invalid redirect URL.")?
+                .to_string();
+            current = validate_public_import_url(&next_url)?;
+            continue;
+        }
+
+        return Ok(resp);
+    }
+
+    Err("Too many redirects while fetching job URL.")
+}
+
 /// Checks `{scheme}://{authority}/robots.txt` with a 4-second timeout.
 /// Returns `true` if allowed or if `robots.txt` is 404/unavailable; `false` if explicitly disallowed.
-pub async fn is_robots_allowed(http: &reqwest::Client, url: &str) -> bool {
+pub async fn is_robots_allowed(_http: &reqwest::Client, url: &str) -> bool {
     let Some((scheme, authority, rest)) = split_scheme_and_authority(url) else {
         return false;
     };
     let path = if rest.is_empty() { "/" } else { rest };
     let robots_url = format!("{scheme}://{authority}/robots.txt");
 
-    let resp = match http
-        .get(&robots_url)
-        .timeout(Duration::from_secs(4))
-        .header(USER_AGENT, "ATSResumeCheckerJobImporter/1.0")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return true,
+    let Ok(resp) = safe_public_get(&robots_url, Duration::from_secs(4)).await else {
+        return true;
     };
 
     if !resp.status().is_success() {
@@ -608,20 +709,12 @@ pub async fn fetch_and_extract_job(
         };
     }
 
-    let resp = match http
-        .get(&url)
-        .timeout(Duration::from_secs(10))
-        .header(USER_AGENT, "ATSResumeCheckerJobImporter/1.0")
-        .send()
-        .await
-    {
+    let resp = match safe_public_get(&url, Duration::from_secs(10)).await {
         Ok(r) => r,
-        Err(_) => {
+        Err(reason) => {
             return ImportExtractionOutcome {
                 ok: false,
-                fallback_reason: Some(
-                    "Could not reach the job posting URL. Please use Manual Entry.".to_string(),
-                ),
+                fallback_reason: Some(format!("{reason} Please use Manual Entry.")),
                 platform,
                 job_posting_url: url,
                 extracted: None,
