@@ -1,62 +1,60 @@
 # ATS Resume Checker
 
-Repository: https://github.com/tharsan1305/Resume-ATS-Score-.git
+A student-friendly web app for college students applying to internships and entry-level jobs. It scores a resume against a job description with a deterministic ATS engine (keywords 50, experience and projects 25, sections 15, wording and formatting 10), then offers AI suggestions and a job tracker.
 
-A simple student-friendly web app built with **Rust (Axum, Tokio, tower-http)**, **HTML/CSS/JS**, **Supabase (PostgreSQL + Auth + private Storage)** with **SQLx**, and an **AI API (reqwest + serde_json)**.
-
-## Project Structure
+## Layout
 
 ```text
 ats-checker/
-  frontend/
-    index.html
-    style.css
-    app.js
-  backend/
-    Cargo.toml
-    .env
-    src/
-      main.rs
-      routes.rs
-      auth.rs
-      parser.rs
-      scoring.rs
-      ai.rs
-      db.rs
-  db/
-    schema.sql
-  .gitignore
-  README.md
+  apps/
+    backend/        Rust (Axum, Tokio, SQLx) API server
+    frontend/       React + Vite single-page app
+  database/         SQL schema files (applied at backend startup)
+  docs/             Project documentation and setup guides
+  infra/
+    docker/         Dockerfile and docker-compose
+    caddy/          HTTPS reverse proxy config for EC2
+    scripts/        Local helper scripts
+  .github/workflows CI (Rust and frontend checks)
+  .editorconfig, .gitattributes, .gitignore, .dockerignore
 ```
 
-## Build Order
+## Run locally
 
-1. Axum server serving the frontend *(current step)*
-2. Supabase login (Auth token verification on every API request)
-3. Keyword score API
-4. PDF and DOCX upload (max 2 MB, private Storage bucket)
-5. Database saving and dashboard (latest/best score, delete own data)
-6. AI corrections ("Before" / "After", copyable prompt, rate limiting)
-7. EC2 deployment with Caddy for HTTPS
-
-## Security Rules
-
-- Backend verifies the Supabase login token on every API request.
-- Every DB query is filtered by the verified `user_id`, with Row Level Security (RLS) enabled on all tables.
-- Private Supabase Storage bucket for uploaded resumes.
-- Secrets live only in `backend/.env`, never in `frontend/` or GitHub.
-- Accept only PDF and DOCX files, up to 2 MB.
-- Treat resume and job text as data, never as instructions to the AI.
-- Render AI and file text as plain text (`textContent`), never HTML.
-- Never log resume contents.
-- Never invent skills, jobs, or achievements.
-- Rate-limit how often each student can call the AI.
-
-## Run Step 1 Locally
+Backend (serves the built frontend from `apps/frontend/dist`):
 
 ```powershell
-cd "d:\ATS -Resume\ats-checker\backend"
+cd apps/backend
 cargo run
 ```
 
-Open `http://127.0.0.1:3000` in your browser. Press `Ctrl + C` to stop the server.
+Frontend development server (proxies `/api` to the backend):
+
+```powershell
+cd apps/frontend
+npm install
+npm run dev
+```
+
+Production build of the frontend:
+
+```powershell
+cd apps/frontend
+npm run build
+```
+
+Open `http://127.0.0.1:3000` for the backend-served app, or `http://localhost:5173` for the dev server.
+
+## Configure
+
+Secrets live only in `apps/backend/.env` (gitignored). Copy `apps/backend/.env.example` and fill it in. Never commit `.env` files or paste keys into docs or chat.
+
+## Checks
+
+```bash
+bash infra/scripts/check-all.sh
+```
+
+## Status
+
+See `docs/PROGRESS.md` for what is built and tested, and `docs/PROJECT_SUMMARY.md` for an overview.

@@ -50,7 +50,7 @@ impl FromRequestParts<AppState> for AuthUser {
         if !state.supabase_configured() {
             return Err(reject(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Supabase Auth is not configured on the server. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in backend/.env.",
+                "Supabase Auth is not configured on the server. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in apps/backend/.env.",
             ));
         }
 

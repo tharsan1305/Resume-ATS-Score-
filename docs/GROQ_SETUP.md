@@ -2,7 +2,7 @@
 
 The ATS Resume Checker uses **Groq** (`https://api.groq.com/openai/v1/chat/completions`) for fast, free-tier AI Resume Coach suggestions while keeping deterministic ATS scoring completely independent.
 
-> **Security:** Never paste real API keys into source code, documentation, screenshots, or GitHub. Put them only in gitignored `backend/.env`.
+> **Security:** Never paste real API keys into source code, documentation, screenshots, or GitHub. Put them only in gitignored `apps/backend/.env`.
 
 ## 1. Create a Groq API Key
 1. Sign in at `https://console.groq.com`.
@@ -17,8 +17,8 @@ $headers = @{ Authorization = "Bearer YOUR_GROQ_API_KEY" }
   Select-Object -ExpandProperty id | Sort-Object
 ```
 
-## 3. Configure `backend/.env`
-Add these lines to `ats-checker/backend/.env`:
+## 3. Configure `apps/backend/.env`
+Add these lines to `ats-checker/apps/backend/.env`:
 
 ```env
 AI_PROVIDER=groq

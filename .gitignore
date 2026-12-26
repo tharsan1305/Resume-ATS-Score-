@@ -1,23 +1,24 @@
 # Rust build output
 target/
-backend/target/
+apps/backend/target/
 
 # Node / Vite build output
 node_modules/
-frontend/node_modules/
+apps/frontend/node_modules/
 dist/
-frontend/dist/
+apps/frontend/dist/
 
 # Environment variables & secrets (NEVER commit .env files)
 .env
 .env.*
 !.env.example
-backend/.env
-backend/.env.*
-!backend/.env.example
-frontend/.env
-frontend/.env.*
-!frontend/.env.example
+!.env.*.example
+apps/backend/.env
+apps/backend/.env.*
+!apps/backend/.env.example
+apps/frontend/.env
+apps/frontend/.env.*
+!apps/frontend/.env.example
 
 # Logs & OS files
 *.log

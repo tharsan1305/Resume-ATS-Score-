@@ -165,13 +165,13 @@ fn find_dist_dir() -> PathBuf {
     if from_backend.is_dir() {
         return from_backend;
     }
-    let from_root = PathBuf::from("frontend/dist");
+    let from_root = PathBuf::from("apps/frontend/dist");
     if from_root.is_dir() {
         return from_root;
     }
     eprintln!(
-        "Warning: Could not find 'frontend/dist'. \
-         Run `npm run build` inside `ats-checker/frontend` for production serving. \
+        "Warning: Could not find 'apps/frontend/dist'. \
+         Run `npm run build` inside `ats-checker/apps/frontend` for production serving. \
          In dev mode, open the Vite URL (usually http://localhost:5173)."
     );
     from_backend
@@ -222,7 +222,7 @@ fn require_pool<'a>(
     state.db_pool.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Database is not connected yet. Set DATABASE_URL (Session pooler URI) in backend/.env and restart the server.",
+            "Database is not connected yet. Set DATABASE_URL (Session pooler URI) in apps/backend/.env and restart the server.",
         )
     })
 }
@@ -1082,7 +1082,7 @@ async fn run_ai_action(
     if !state.ai.configured() {
         return Err(api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "AI Not Configured. Add AI_API_KEY in backend/.env and restart the server.",
+            "AI Not Configured. Add AI_API_KEY in apps/backend/.env and restart the server.",
         ));
     }
 

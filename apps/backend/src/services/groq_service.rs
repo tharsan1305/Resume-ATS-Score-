@@ -219,7 +219,7 @@ mod tests {
     #[ignore]
     async fn manual_groq_service_connection_test() {
         if dotenvy::dotenv().is_err() {
-            let _ = dotenvy::from_filename("backend/.env");
+            let _ = dotenvy::from_filename("apps/backend/.env");
         }
         let config = AiConfig::from_env();
         let client = reqwest::Client::new();

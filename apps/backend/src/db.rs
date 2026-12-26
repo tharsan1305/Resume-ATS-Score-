@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::scoring::ScoreResponse;
 
-const SCHEMA_SQL: &str = include_str!("../../db/schema.sql");
-const RAG_SCHEMA_SQL: &str = include_str!("../../db/rag_schema.sql");
+const SCHEMA_SQL: &str = include_str!("../../../database/schema.sql");
+const RAG_SCHEMA_SQL: &str = include_str!("../../../database/rag_schema.sql");
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct StudentProfile {
@@ -204,12 +204,12 @@ pub struct DashboardFixes {
     pub suggestions: Vec<String>,
 }
 
-/// Connects to Supabase PostgreSQL using DATABASE_URL from backend/.env.
+/// Connects to Supabase PostgreSQL using DATABASE_URL from apps/backend/.env.
 /// Never logs the connection string, password, or resume text.
 pub async fn connect_pool(database_url: &str) -> Option<PgPool> {
     if database_url.is_empty() {
         eprintln!(
-            "Warning: DATABASE_URL is empty in backend/.env. \
+            "Warning: DATABASE_URL is empty in apps/backend/.env. \
              Database endpoints will return 503 until configured."
         );
         return None;
@@ -229,7 +229,7 @@ pub async fn connect_pool(database_url: &str) -> Option<PgPool> {
             eprintln!(
                 "Warning: Could not connect to Supabase PostgreSQL using DATABASE_URL. \
                  On IPv4-only networks, copy the 'Session pooler' URI from Supabase -> Connect \
-                 into backend/.env and restart the server."
+                 into apps/backend/.env and restart the server."
             );
             None
         }

@@ -1,0 +1,6 @@
+# HTTPS reverse proxy for the EC2 deployment (Caddy obtains the certificate automatically).
+# Set APP_DOMAIN in the server environment, e.g. APP_DOMAIN=ats.example.com
+{$APP_DOMAIN} {
+	encode gzip
+	reverse_proxy 127.0.0.1:3000
+}

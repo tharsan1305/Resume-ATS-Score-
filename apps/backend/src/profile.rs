@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{auth::AuthUser, db, AppState};
 
-const PROFILE_SCHEMA_SQL: &str = include_str!("../../db/profile_schema.sql");
+const PROFILE_SCHEMA_SQL: &str = include_str!("../../../database/profile_schema.sql");
 
 pub const SKILL_CATEGORIES: &[&str] = &[
     "Programming Languages",
@@ -45,7 +45,7 @@ fn require_pool(state: &AppState) -> Result<&PgPool, (StatusCode, Json<ApiError>
     state.db_pool.as_ref().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Database is not connected. Check DATABASE_URL in backend/.env.",
+            "Database is not connected. Check DATABASE_URL in apps/backend/.env.",
         )
     })
 }

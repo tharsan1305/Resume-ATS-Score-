@@ -20,7 +20,7 @@ use crate::{
     AppState,
 };
 
-const JOB_TRACKER_SCHEMA_SQL: &str = include_str!("../../db/job_tracker_schema.sql");
+const JOB_TRACKER_SCHEMA_SQL: &str = include_str!("../../../database/job_tracker_schema.sql");
 
 #[allow(dead_code)]
 pub const APPLICATION_STATUSES: &[&str] = &[
@@ -89,7 +89,7 @@ fn require_pool(state: &AppState) -> Result<&PgPool, (StatusCode, Json<ApiError>
     state.db_pool.as_ref().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Database is not connected. Check DATABASE_URL in backend/.env.",
+            "Database is not connected. Check DATABASE_URL in apps/backend/.env.",
         )
     })
 }
@@ -114,7 +114,7 @@ async fn check_ai_limit(state: &AppState, user_id: Uuid) -> Result<(), (StatusCo
     if !state.ai.configured() {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "AI provider is not configured. Check AI_API_KEY in backend/.env.",
+            "AI provider is not configured. Check AI_API_KEY in apps/backend/.env.",
         ));
     }
     let pool = require_pool(state)?;

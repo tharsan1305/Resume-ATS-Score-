@@ -1,0 +1,10 @@
+# Keep secrets, local builds and dependencies out of the Docker build context
+**/.env
+**/.env.*
+!**/.env.example
+**/target
+**/node_modules
+**/dist
+.git
+.github
+docs

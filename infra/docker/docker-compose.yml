@@ -1,0 +1,15 @@
+# Local production-like run: docker compose -f infra/docker/docker-compose.yml up --build
+# Secrets are read from apps/backend/.env (gitignored). Never copy them into this file.
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+    env_file:
+      - ../../apps/backend/.env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    restart: unless-stopped

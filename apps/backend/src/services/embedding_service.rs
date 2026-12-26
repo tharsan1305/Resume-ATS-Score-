@@ -43,7 +43,7 @@ impl EmbeddingError {
     pub fn message(&self) -> &'static str {
         match self {
             EmbeddingError::NotConfigured => {
-                "Embedding provider is not configured. Set EMBEDDING_PROVIDER, EMBEDDING_API_KEY, EMBEDDING_BASE_URL (if needed), EMBEDDING_MODEL, and EMBEDDING_DIMENSIONS in backend/.env."
+                "Embedding provider is not configured. Set EMBEDDING_PROVIDER, EMBEDDING_API_KEY, EMBEDDING_BASE_URL (if needed), EMBEDDING_MODEL, and EMBEDDING_DIMENSIONS in apps/backend/.env."
             }
             EmbeddingError::UnsupportedProvider => {
                 "Unsupported EMBEDDING_PROVIDER. Use 'openai', 'openai-compatible', 'gemini', 'ollama', or 'huggingface'."
@@ -565,7 +565,7 @@ mod tests {
     #[ignore]
     async fn manual_embedding_live_connection_test() {
         if dotenvy::dotenv().is_err() {
-            let _ = dotenvy::from_filename("backend/.env");
+            let _ = dotenvy::from_filename("apps/backend/.env");
         }
         let config = EmbeddingConfig::from_env();
         let client = reqwest::Client::new();

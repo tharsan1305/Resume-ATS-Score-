@@ -215,16 +215,16 @@ impl AiProviderError {
     pub fn message(&self) -> &'static str {
         match self {
             AiProviderError::NotConfigured => {
-                "AI Not Configured. Set AI_PROVIDER, AI_API_KEY, AI_API_BASE_URL, and AI_MODEL in backend/.env, then restart the server."
+                "AI Not Configured. Set AI_PROVIDER, AI_API_KEY, AI_API_BASE_URL, and AI_MODEL in apps/backend/.env, then restart the server."
             }
             AiProviderError::BadRequest => {
                 "The AI request could not be processed. Please try again with shorter text."
             }
             AiProviderError::UnsupportedModel => {
-                "The configured AI_MODEL is not supported or unavailable on this provider. Check your provider's active model list and update AI_MODEL in backend/.env."
+                "The configured AI_MODEL is not supported or unavailable on this provider. Check your provider's active model list and update AI_MODEL in apps/backend/.env."
             }
             AiProviderError::Unauthorized => {
-                "The configured AI_API_KEY was rejected by the AI provider. Check your key in backend/.env."
+                "The configured AI_API_KEY was rejected by the AI provider. Check your key in apps/backend/.env."
             }
             AiProviderError::PaymentRequired => {
                 "The AI provider requires billing or credits (HTTP 402). Add credits or switch to a free-tier provider such as Groq."
@@ -626,7 +626,7 @@ mod tests {
     #[ignore]
     async fn manual_groq_live_connection_test() {
         if dotenvy::dotenv().is_err() {
-            let _ = dotenvy::from_filename("backend/.env");
+            let _ = dotenvy::from_filename("apps/backend/.env");
         }
         let cfg = AiConfig::from_env();
         assert!(cfg.configured(), "AI_API_KEY, AI_API_BASE_URL, and AI_MODEL must be set");

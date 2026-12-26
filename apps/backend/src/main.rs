@@ -38,9 +38,9 @@ impl AppState {
 
 #[tokio::main]
 async fn main() {
-    // Load backend/.env if present (works when run from backend/ or ats-checker/).
+    // Load apps/backend/.env if present (works when run from apps/backend/ or the repo root).
     if dotenvy::dotenv().is_err() {
-        let _ = dotenvy::from_filename("backend/.env");
+        let _ = dotenvy::from_filename("apps/backend/.env");
     }
 
     let host_str = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -145,7 +145,7 @@ async fn main() {
 
     if !state.supabase_configured() {
         eprintln!(
-            "Warning: SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY is empty in backend/.env. \
+            "Warning: SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY is empty in apps/backend/.env. \
              Auth endpoints will return 503 until you fill them in."
         );
     }

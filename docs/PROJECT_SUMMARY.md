@@ -16,7 +16,7 @@
 | **Backend** | Rust (`stable-x86_64-pc-windows-gnu`), Axum `0.8` (`multipart`), Tokio, `tower-http` `0.6` (`fs`, `cors`), `reqwest` `0.12` (`rustls-tls`), `serde` / `serde_json`, `sqlx` `0.8`, `pdf-extract` `0.7`, `zip` `2`, `quick-xml` `0.37`, `dotenvy` |
 | **Database & Auth** | Supabase Auth, Supabase PostgreSQL with Row Level Security (RLS), optional private Storage bucket (`student-resumes`) |
 | **Frontend** | React + Vite (JavaScript), `react-router-dom`, `@supabase/supabase-js`, responsive CSS (indigo `#4F46E5`, teal `#0D9488`, amber `#F59E0B`) |
-| **AI Integration** | OpenAI-compatible Chat Completions endpoint via `reqwest` (requires `AI_API_KEY` in `backend/.env` for live calls) |
+| **AI Integration** | OpenAI-compatible Chat Completions endpoint via `reqwest` (requires `AI_API_KEY` in `apps/backend/.env` for live calls) |
 | **Deployment (Planned)** | AWS EC2 (Ubuntu) + Caddy HTTPS |
 
 ---
@@ -26,7 +26,7 @@
 | # | Feature / Step | Status | Summary |
 |---|---|---|---|
 | 1 | Login, signup, logout, forgot/reset password & separate pages | **Tested by me** *(login/pages)* / **Built** *(forgot/reset)* | Student auth with Supabase Auth (`Confirm email` OFF, signups ON). Split-screen Login/Signup UI, show-password toggles, grouped student details, and privacy notice. |
-| 2 | Database connection, schema & profile | **Built** | Connected via IPv4 Session pooler. Idempotent `db/schema.sql` runs automatically on startup (`db::ensure_schema`). All 7 tables exist live with RLS enabled. `/profile` supports viewing & editing student details. |
+| 2 | Database connection, schema & profile | **Built** | Connected via IPv4 Session pooler. Idempotent `database/schema.sql` runs automatically on startup (`db::ensure_schema`). All 7 tables exist live with RLS enabled. `/profile` supports viewing & editing student details. |
 | 3 | Deterministic ATS Score API & Accuracy Engine | **Built** | Upgraded explainable engine (`scoring_taxonomy.rs` + `scoring.rs`): 100-point breakdown (keywords `50`, experience & projects `25`, sections `15`, wording & formatting `10`), 13-category JD parser, required vs preferred weighting (`1.0` vs `0.45`), exact/normalized/synonym/contextual matching, evidence snippets, heading-only section detection, student-fair project scoring, and formatting checks. |
 | 4 | PDF & DOCX Upload (max 2 MB) & Resume Manager | **Built** | `Upload Resume` vs `Paste Resume Text` mode switcher, drag-and-drop/browse/replace/remove, XHR progress bar, strict magic-byte/MIME/`word/document.xml` validation, EXE & `.doc` blocking, encrypted & scanned PDF detection (no OCR claimed), DOCX tables/bullets/headers/footers/Unicode extraction, quality review preview, and **My Uploaded Resumes** manager (Preview, Use for Check, Reprocess, safe Delete with linked-analysis confirmation). |
 | 5 | Student Dashboard | **Built** | Welcome banner, latest score, best score, total checks, SVG score progress chart, Fixes to Do card, Past Checks list with View & Delete modal, Profile summary, skeleton loaders, and toast notifications. |
@@ -99,7 +99,7 @@
 
 - Bearer JWT verification on every protected API; `user_id` derived strictly from verified token
 - Parameterized SQL queries filtered by `user_id` + RLS enabled on all 7 tables
-- Secrets kept only in gitignored `backend/.env` (never in frontend, logs, or GitHub)
+- Secrets kept only in gitignored `apps/backend/.env` (never in frontend, logs, or GitHub)
 - Never logs passwords, tokens, database URLs, or resume text
 - Untrusted-data XML delimiters around resume & job text in AI prompts
 - Strict PDF/DOCX validation, 2 MB limit, zip-bomb cap, filename sanitization, `{user_id}/{resume_id}/{safe_filename}` storage paths
@@ -126,9 +126,9 @@ npm run dev
 
 ## 9. Remaining Setup & Next Steps
 
-1. **Optional private Storage (`student-resumes`):** Uncomment and run the bucket + RLS SQL at the bottom of `db/schema.sql`, then set `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env` to archive original files and enable `/api/resumes/{id}/reprocess`.
-2. **Optional AI API:** Set `AI_API_KEY` (and `AI_API_BASE_URL` / `AI_MODEL` if using Groq, OpenRouter, or Gemini) in `backend/.env`.
-3. **Landing Page Placeholders:** Replace `[Name 1..3]`, `[Role]`, `[Department]`, and `[College]` in `frontend/src/pages/LandingPage.jsx`.
-4. **Security Reminder:** Rotate the Supabase database password in **Project Settings → Database** before deploying to EC2 (since it was pasted in chat earlier) and update `backend/.env`.
+1. **Optional private Storage (`student-resumes`):** Uncomment and run the bucket + RLS SQL at the bottom of `database/schema.sql`, then set `SUPABASE_SERVICE_ROLE_KEY` in `apps/backend/.env` to archive original files and enable `/api/resumes/{id}/reprocess`.
+2. **Optional AI API:** Set `AI_API_KEY` (and `AI_API_BASE_URL` / `AI_MODEL` if using Groq, OpenRouter, or Gemini) in `apps/backend/.env`.
+3. **Landing Page Placeholders:** Replace `[Name 1..3]`, `[Role]`, `[Department]`, and `[College]` in `apps/frontend/src/pages/LandingPage.jsx`.
+4. **Security Reminder:** Rotate the Supabase database password in **Project Settings → Database** before deploying to EC2 (since it was pasted in chat earlier) and update `apps/backend/.env`.
 5. **User End-to-End Testing:** Confirm signup/login, profile edit, pasted check, PDF/DOCX upload, dashboard chart/fixes, comparison, delete modal, prompts, forgot password, and two-student isolation.
 6. **Future Stages:** Admin Dashboard → AWS EC2 (Ubuntu) + Caddy HTTPS deployment.

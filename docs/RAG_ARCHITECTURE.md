@@ -10,7 +10,7 @@
 | **Document Parsing** | `parser.rs`: PDF/DOCX extraction, magic bytes, 2 MB cap, zip-bomb cap | Extend with `.txt` & `.md` support for admin knowledge docs in Stage 4. |
 | **Chat LLM** | `ai_provider.rs` + `services/groq_service.rs` + `ai.rs` (Groq live: `openai/gpt-oss-20b`) | Already separates HTTP transport from prompts/JSON validation. |
 | **Deterministic Scoring** | `scoring.rs` + `scoring_taxonomy.rs` (`50/25/15/10`) | Untouched. RAG & Groq never overwrite official ATS scores. |
-| **Embeddings** | `services/embedding_service.rs` *(built in Stage 2)* | Needs real `EMBEDDING_*` credentials in `backend/.env`. |
+| **Embeddings** | `services/embedding_service.rs` *(built in Stage 2)* | Needs real `EMBEDDING_*` credentials in `apps/backend/.env`. |
 | **Database** | 7 live Supabase tables with RLS (`profiles`, `user_roles`, `resumes`, `job_descriptions`, `analyses`, `ai_usage`, `ai_improvement_history`) | Needs `pgvector` extension + `ats_knowledge_*` / `ats_rag_queries` tables in Stage 3. |
 
 ## 2. Target RAG Pipeline

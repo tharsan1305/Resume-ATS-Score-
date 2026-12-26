@@ -8,15 +8,15 @@ This document explains how AI features are separated from the deterministic ATS 
 React Frontend (/check, /result/:id, /coach, /prompts)
         │  Bearer Supabase JWT
         ▼
-Axum Routes (backend/src/routes.rs)
+Axum Routes (apps/backend/src/routes.rs)
    ├── Deterministic Scoring (scoring.rs + scoring_taxonomy.rs)  ← ZERO LLM dependency
-   └── AI Resume Coach (backend/src/ai.rs)                       ← prompts, XML safety, JSON validation, metric guard
+   └── AI Resume Coach (apps/backend/src/ai.rs)                       ← prompts, XML safety, JSON validation, metric guard
             │
             ▼
-       AI Service Layer (backend/src/services/groq_service.rs)  ← /models verification & real connection test
+       AI Service Layer (apps/backend/src/services/groq_service.rs)  ← /models verification & real connection test
             │
             ▼
-       AI Provider Layer (backend/src/ai_provider.rs)            ← HTTP, retries, timeouts, safe error mapping
+       AI Provider Layer (apps/backend/src/ai_provider.rs)            ← HTTP, retries, timeouts, safe error mapping
             │  POST {AI_API_BASE_URL}/chat/completions
             ▼
        Active Provider (default: Groq)
@@ -26,14 +26,14 @@ Axum Routes (backend/src/routes.rs)
 - **AI suggestions never overwrite the original resume.** Students must explicitly copy or accept suggestions into a separate draft.
 - **Untrusted-data defense:** All resume text, job descriptions, and ATS context are wrapped in `<resume_data>`, `<job_description_data>`, and `<ats_context>` XML tags with strict prompt-injection rules.
 
-## 2. Provider Configuration (`backend/src/ai_provider.rs`)
+## 2. Provider Configuration (`apps/backend/src/ai_provider.rs`)
 
-All values come strictly from `backend/.env` (no hardcoded keys or model IDs):
+All values come strictly from `apps/backend/.env` (no hardcoded keys or model IDs):
 
 | Variable | Purpose | Example |
 |---|---|---|
 | `AI_PROVIDER` | Selects provider label (`groq`, `openai`, `huggingface`, `ollama`, `openai-compatible`) | `groq` |
-| `AI_API_KEY` | Bearer secret key (server-only, never exposed to React) | *(set in `backend/.env`)* |
+| `AI_API_KEY` | Bearer secret key (server-only, never exposed to React) | *(set in `apps/backend/.env`)* |
 | `AI_API_BASE_URL` | OpenAI-compatible base URL | `https://api.groq.com/openai/v1` |
 | `AI_MODEL` | Active model ID verified via provider's `/models` endpoint | *(verified from `/v1/models`)* |
 | `AI_RATE_LIMIT_PER_HOUR` | Per-student hourly limit enforced via `public.ai_usage` | `10` |
