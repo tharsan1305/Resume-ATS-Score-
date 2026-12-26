@@ -1,5 +1,7 @@
 # ATS Resume Checker
 
+[![CI](https://github.com/tharsan1305/Resume-ATS-Score-/actions/workflows/ci.yml/badge.svg)](https://github.com/tharsan1305/Resume-ATS-Score-/actions/workflows/ci.yml)
+
 A student-friendly web app for college students applying to internships and entry-level jobs. It scores a resume against a job description with a deterministic ATS engine (keywords 50, experience and projects 25, sections 15, wording and formatting 10), then offers AI suggestions and a job tracker.
 
 ## Layout
