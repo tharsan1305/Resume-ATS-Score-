@@ -289,6 +289,14 @@ export default function ResultPage() {
           <Link to="/check" className="btn btn-secondary">
             Run another check
           </Link>
+          {result && analysisId && (
+            <Link to={`/coach?analysis=${encodeURIComponent(analysisId)}`} className="btn btn-secondary">
+              Improve with AI Coach
+            </Link>
+          )}
+          <Link to="/builder" className="btn btn-secondary">
+            Edit in Builder
+          </Link>
           {result && (
             <button type="button" className="btn-danger" onClick={() => setConfirmOpen(true)}>
               Delete

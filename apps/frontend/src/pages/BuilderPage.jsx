@@ -6,6 +6,14 @@ import { IconSpark } from "../components/Icons.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { apiRequest, formatDate, friendlyError } from "../lib/api.js";
+import {
+  SECTION_TITLES,
+  TEMPLATE_SECTION_ORDER,
+  DEFAULT_ORDER,
+  isBuiltIn,
+  fullSectionOrder,
+  visibleSectionOrder,
+} from "../lib/sectionLayout.js";
 
 const EMPTY_CONTENT = {
   full_name: "",
@@ -24,6 +32,15 @@ const EMPTY_CONTENT = {
 
 const CONTENT_KEYS = Object.keys(EMPTY_CONTENT);
 const AUTOSAVE_DELAY_MS = 2000;
+const MAX_CUSTOM_SECTIONS = 8;
+const CUSTOM_TITLE_MAX = 60;
+const CUSTOM_BODY_MAX = 4000;
+const CUSTOM_SUGGESTIONS = ["Achievements", "Publications", "Professional links"];
+
+/** Section layout stored inside the draft's content: hidden built-in sections, custom sections and order. */
+function blankContent(email = "") {
+  return { ...EMPTY_CONTENT, hidden_sections: [], custom_sections: [], section_order: [], email };
+}
 
 /** The five resume templates. Values are stored in resume_drafts.template. */
 export const TEMPLATES = [
@@ -34,26 +51,6 @@ export const TEMPLATES = [
   { value: "experienced", label: "Experienced professional" },
 ];
 
-const SECTION_TITLES = {
-  summary: "Professional Summary",
-  skills: "Technical Skills",
-  education: "Education",
-  projects: "Projects",
-  experience: "Experience",
-  certifications: "Certifications",
-};
-
-const DEFAULT_ORDER = ["summary", "skills", "education", "projects", "experience", "certifications"];
-
-/** Section order on the printed page. Freshers lead with education and projects; experienced lead with experience. */
-const TEMPLATE_SECTION_ORDER = {
-  classic: DEFAULT_ORDER,
-  modern: DEFAULT_ORDER,
-  compact: ["summary", "skills", "projects", "experience", "education", "certifications"],
-  fresher: ["summary", "education", "projects", "skills", "experience", "certifications"],
-  experienced: ["summary", "experience", "skills", "projects", "education", "certifications"],
-};
-
 /** Keeps only the known resume fields, in a fixed order, so snapshots compare reliably. */
 function pickContent(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -61,6 +58,22 @@ function pickContent(raw) {
   for (const key of CONTENT_KEYS) {
     out[key] = typeof src[key] === "string" ? src[key] : "";
   }
+  out.hidden_sections = Array.isArray(src.hidden_sections)
+    ? src.hidden_sections.filter((k) => typeof k === "string" && isBuiltIn(k)).slice(0, 20)
+    : [];
+  out.section_order = Array.isArray(src.section_order)
+    ? src.section_order.filter((k) => typeof k === "string" && k.length <= 64).slice(0, 30)
+    : [];
+  out.custom_sections = Array.isArray(src.custom_sections)
+    ? src.custom_sections
+        .filter((c) => c && typeof c.id === "string" && c.id.length <= 64)
+        .slice(0, MAX_CUSTOM_SECTIONS)
+        .map((c) => ({
+          id: c.id,
+          title: String(c.title || "").slice(0, CUSTOM_TITLE_MAX),
+          body: String(c.body || "").slice(0, CUSTOM_BODY_MAX),
+        }))
+    : [];
   return out;
 }
 
@@ -83,6 +96,9 @@ function draftToPlainText(c) {
   if (c.projects) parts.push(`\nPROJECTS\n${c.projects}`);
   if (c.experience) parts.push(`\nEXPERIENCE\n${c.experience}`);
   if (c.certifications) parts.push(`\nCERTIFICATIONS\n${c.certifications}`);
+  for (const s of c.custom_sections || []) {
+    if (s.body.trim()) parts.push(`\n${(s.title || "CUSTOM SECTION").toUpperCase()}\n${s.body}`);
+  }
   return parts.filter(Boolean).join("\n").trim();
 }
 
@@ -112,10 +128,8 @@ export default function BuilderPage() {
   const [activeId, setActiveId] = useState(null);
   const [title, setTitle] = useState("My Resume Draft");
   const [template, setTemplate] = useState("classic");
-  const [content, setContent] = useState({
-    ...EMPTY_CONTENT,
-    email: user?.email || "",
-  });
+  const [content, setContent] = useState(() => blankContent(user?.email || ""));
+  const [newSectionTitle, setNewSectionTitle] = useState("");
 
   const [consent, setConsent] = useState(false);
   const [polishing, setPolishing] = useState("");
@@ -134,7 +148,8 @@ export default function BuilderPage() {
   const [versions, setVersions] = useState([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
 
-  const sectionOrder = TEMPLATE_SECTION_ORDER[template] || DEFAULT_ORDER;
+  const fullOrder = fullSectionOrder(content, template);
+  const sectionOrder = visibleSectionOrder(content, template);
   const snapshot = makeSnapshot(title, template, content);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -170,6 +185,56 @@ export default function BuilderPage() {
   }, [showHistory, activeId, loadVersions]);
 
   const setField = (key, val) => setContent((prev) => ({ ...prev, [key]: val }));
+
+  /** Moves a visible section one place up (dir -1) or down (dir 1). Hidden sections keep their saved place. */
+  const moveSection = (key, dir) =>
+    setContent((prev) => {
+      const full = fullSectionOrder(prev, template);
+      const visible = visibleSectionOrder(prev, template);
+      const i = visible.indexOf(key);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= visible.length) return prev;
+      const next = [...full];
+      next[full.indexOf(key)] = visible[j];
+      next[full.indexOf(visible[j])] = key;
+      return { ...prev, section_order: next };
+    });
+
+  const toggleBuiltInSection = (key) =>
+    setContent((prev) => {
+      const hidden = prev.hidden_sections.includes(key)
+        ? prev.hidden_sections.filter((k) => k !== key)
+        : [...prev.hidden_sections, key];
+      return { ...prev, hidden_sections: hidden, section_order: fullSectionOrder(prev, template) };
+    });
+
+  const addCustomSection = (rawTitle) => {
+    const title = rawTitle.trim().slice(0, CUSTOM_TITLE_MAX);
+    if (!title) return false;
+    setContent((prev) => {
+      if (prev.custom_sections.length >= MAX_CUSTOM_SECTIONS) return prev;
+      const id = `custom-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      return {
+        ...prev,
+        custom_sections: [...prev.custom_sections, { id, title, body: "" }],
+        section_order: [...fullSectionOrder(prev, template), id],
+      };
+    });
+    return true;
+  };
+
+  const updateCustomSection = (id, patch) =>
+    setContent((prev) => ({
+      ...prev,
+      custom_sections: prev.custom_sections.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    }));
+
+  const removeCustomSection = (id) =>
+    setContent((prev) => ({
+      ...prev,
+      custom_sections: prev.custom_sections.filter((c) => c.id !== id),
+      section_order: fullSectionOrder(prev, template).filter((k) => k !== id),
+    }));
 
   /**
    * Saves the draft (creates it on first save, updates it afterwards).
@@ -269,7 +334,7 @@ export default function BuilderPage() {
     setActiveId(null);
     setTitle("My Resume Draft");
     setTemplate("classic");
-    setContent({ ...EMPTY_CONTENT, email: user?.email || "" });
+    setContent(blankContent(user?.email || ""));
     setSaveStatus("idle");
     setSavedAt(null);
     setVersions([]);
@@ -485,6 +550,121 @@ export default function BuilderPage() {
             </span>
           </label>
 
+          <fieldset
+            className="form-spacing"
+            style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: "0.6rem", padding: "0.75rem", marginBottom: "1rem" }}
+          >
+            <legend>Sections on your resume</legend>
+            <p className="hint">
+              Use the arrows to reorder. Hidden sections are left out of the printed resume, and their text is kept.
+              Reordering replaces the template&apos;s default order.
+            </p>
+            <ol style={{ listStyle: "none", padding: 0, margin: "0.5rem 0 0", display: "grid", gap: "0.4rem" }}>
+              {fullOrder.map((key) => {
+                const builtIn = isBuiltIn(key);
+                const hidden = builtIn && content.hidden_sections.includes(key);
+                const custom = builtIn ? null : content.custom_sections.find((c) => c.id === key);
+                const label = builtIn ? SECTION_TITLES[key] : custom?.title || "Custom section";
+                const pos = sectionOrder.indexOf(key);
+                return (
+                  <li key={key} style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                    <span style={{ flex: 1, minWidth: "8rem", opacity: hidden ? 0.5 : 1 }}>
+                      {label}
+                      {hidden ? " (hidden)" : ""}
+                    </span>
+                    {!hidden && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          aria-label={`Move ${label} up`}
+                          disabled={pos <= 0}
+                          onClick={() => moveSection(key, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          aria-label={`Move ${label} down`}
+                          disabled={pos < 0 || pos >= sectionOrder.length - 1}
+                          onClick={() => moveSection(key, 1)}
+                        >
+                          ↓
+                        </button>
+                      </>
+                    )}
+                    {builtIn ? (
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => toggleBuiltInSection(key)}>
+                        {hidden ? "Show" : "Hide"}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn-danger-outline btn-sm" onClick={() => removeCustomSection(key)}>
+                        Remove
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+
+            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginTop: "0.75rem", alignItems: "center" }}>
+              <input
+                id="rb-new-section"
+                aria-label="New custom section title"
+                placeholder="e.g., Achievements"
+                maxLength={CUSTOM_TITLE_MAX}
+                value={newSectionTitle}
+                onChange={(e) => setNewSectionTitle(e.target.value)}
+                style={{ flex: 1, minWidth: "10rem" }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!newSectionTitle.trim() || content.custom_sections.length >= MAX_CUSTOM_SECTIONS}
+                onClick={() => {
+                  if (addCustomSection(newSectionTitle)) setNewSectionTitle("");
+                }}
+              >
+                Add custom section
+              </button>
+            </div>
+            <div className="tag-list" style={{ marginTop: "0.5rem" }}>
+              {CUSTOM_SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={content.custom_sections.length >= MAX_CUSTOM_SECTIONS}
+                  onClick={() => addCustomSection(s)}
+                >
+                  + {s}
+                </button>
+              ))}
+            </div>
+
+            {content.custom_sections.map((c) => (
+              <div key={c.id} className="field" style={{ marginTop: "0.75rem" }}>
+                <label htmlFor={`cs-title-${c.id}`}>Custom section title</label>
+                <input
+                  id={`cs-title-${c.id}`}
+                  maxLength={CUSTOM_TITLE_MAX}
+                  value={c.title}
+                  onChange={(e) => updateCustomSection(c.id, { title: e.target.value })}
+                />
+                <label htmlFor={`cs-body-${c.id}`}>Content</label>
+                <textarea
+                  id={`cs-body-${c.id}`}
+                  rows={4}
+                  maxLength={CUSTOM_BODY_MAX}
+                  placeholder="Only include facts you can verify."
+                  value={c.body}
+                  onChange={(e) => updateCustomSection(c.id, { body: e.target.value })}
+                />
+              </div>
+            ))}
+          </fieldset>
+
           <div className="field form-spacing">
             <div className="section-head" style={{ marginBottom: "0.25rem" }}>
               <label htmlFor="rb-summary">Professional Summary</label>
@@ -627,14 +807,23 @@ export default function BuilderPage() {
             </p>
           </div>
 
-          {sectionOrder.map((key) =>
-            content[key] ? (
+          {sectionOrder.map((key) => {
+            if (isBuiltIn(key)) {
+              return content[key] ? (
+                <div className="paper-section" key={key}>
+                  <h3>{SECTION_TITLES[key]}</h3>
+                  <p className="paper-text">{content[key]}</p>
+                </div>
+              ) : null;
+            }
+            const custom = content.custom_sections.find((c) => c.id === key);
+            return custom && custom.body.trim() ? (
               <div className="paper-section" key={key}>
-                <h3>{SECTION_TITLES[key]}</h3>
-                <p className="paper-text">{content[key]}</p>
+                <h3>{custom.title || "Custom section"}</h3>
+                <p className="paper-text">{custom.body}</p>
               </div>
-            ) : null
-          )}
+            ) : null;
+          })}
         </section>
       </div>
 

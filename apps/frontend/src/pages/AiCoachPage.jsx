@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AppShell from "../components/AppShell.jsx";
 import CoachAssistant from "../components/CoachAssistant.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
@@ -96,6 +96,8 @@ export default function AiCoachPage() {
   const [rescoring, setRescoring] = useState(false);
   const [checks, setChecks] = useState([]);
   const [selectedId, setSelectedId] = useState("");
+  const [searchParams] = useSearchParams();
+  const requestedId = searchParams.get("analysis") || "";
   const [detail, setDetail] = useState(null);
   const [history, setHistory] = useState([]);
   const [historyFilter, setHistoryFilter] = useState("all");
@@ -123,7 +125,8 @@ export default function AiCoachPage() {
       if (analysesRes.ok && Array.isArray(analysesRes.data?.checks)) {
         const list = analysesRes.data.checks;
         setChecks(list);
-        setSelectedId((prev) => prev || (list[0]?.id || ""));
+        const requested = list.some((x) => x.id === requestedId) ? requestedId : "";
+        setSelectedId((prev) => prev || requested || (list[0]?.id || ""));
       }
 
       if (historyRes.ok && Array.isArray(historyRes.data)) {
@@ -134,7 +137,7 @@ export default function AiCoachPage() {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, requestedId]);
 
   useEffect(() => {
     loadBase();

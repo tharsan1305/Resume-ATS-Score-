@@ -155,6 +155,27 @@ struct BuilderPolishOutput {
     note: String,
 }
 
+/// Draft content must be a JSON object of bounded size. Stops oversized or malformed payloads from being stored.
+fn check_draft_content(content: &Value) -> Result<(), (StatusCode, Json<ApiError>)> {
+    const MAX_CONTENT_BYTES: usize = 200_000;
+    const MAX_CUSTOM_SECTIONS: usize = 8;
+    if !content.is_object() {
+        return Err(err(StatusCode::BAD_REQUEST, "Resume content must be an object."));
+    }
+    let size = serde_json::to_string(content).map(|s| s.len()).unwrap_or(usize::MAX);
+    if size > MAX_CONTENT_BYTES {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "This resume is too large to save."));
+    }
+    let custom_count = content
+        .get("custom_sections")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if custom_count > MAX_CUSTOM_SECTIONS {
+        return Err(err(StatusCode::BAD_REQUEST, "Too many custom sections (max 8)."));
+    }
+    Ok(())
+}
+
 fn valid_template(raw: Option<&str>) -> &'static str {
     match raw.unwrap_or("classic").trim().to_lowercase().as_str() {
         "modern" => "modern",
@@ -198,6 +219,7 @@ async fn create_draft(
     let pool = require_pool(&state)?;
     let uid = parse_uid(&user)?;
     let template = valid_template(input.template.as_deref());
+    check_draft_content(&input.content)?;
 
     sqlx::query_as::<_, ResumeDraft>(
         "INSERT INTO public.resume_drafts (user_id, title, template, content)
@@ -230,6 +252,7 @@ async fn update_draft(
     let uid = parse_uid(&user)?;
     let id = parse_id(&raw_id)?;
     let template = valid_template(input.template.as_deref());
+    check_draft_content(&input.content)?;
     let content = input.content;
     let db_err = || err(StatusCode::INTERNAL_SERVER_ERROR, "Could not update draft.");
 
@@ -1139,5 +1162,13 @@ mod tests {
         assert_eq!(valid_template(Some("invalid")), "classic");
         let rm = curated_milestones("Backend Developer");
         assert_eq!(rm.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn draft_content_must_be_an_object_with_bounded_custom_sections() {
+        assert!(check_draft_content(&json!({"summary": "x", "section_order": ["summary"]})).is_ok());
+        assert!(check_draft_content(&json!(["not", "an", "object"])).is_err());
+        let too_many: Vec<Value> = (0..9).map(|i| json!({"id": format!("c{i}")})).collect();
+        assert!(check_draft_content(&json!({"custom_sections": too_many})).is_err());
     }
 }
