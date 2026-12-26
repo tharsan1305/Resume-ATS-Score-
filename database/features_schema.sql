@@ -136,3 +136,24 @@ alter table public.resume_drafts drop constraint if exists resume_drafts_templat
 alter table public.resume_drafts
   add constraint resume_drafts_template_check
   check (template in ('classic', 'modern', 'compact', 'fresher', 'experienced'));
+
+-- 8. AI Resume Coach conversations (Phase 4). Stores questions and answers only, never resume text.
+create table if not exists public.ai_coach_messages (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  resume_id uuid not null references public.resumes (id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null check (char_length(content) <= 8000),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_ai_coach_messages_resume
+  on public.ai_coach_messages (user_id, resume_id, created_at);
+
+alter table public.ai_coach_messages enable row level security;
+
+drop policy if exists "Users manage own coach messages" on public.ai_coach_messages;
+create policy "Users manage own coach messages"
+  on public.ai_coach_messages for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

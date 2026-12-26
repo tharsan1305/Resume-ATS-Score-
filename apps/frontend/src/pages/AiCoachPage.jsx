@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import AppShell from "../components/AppShell.jsx";
+import CoachAssistant from "../components/CoachAssistant.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 import { IconCheck, IconCopy, IconSpark } from "../components/Icons.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -758,6 +759,13 @@ export default function AiCoachPage() {
         busy={deleting}
         onConfirm={confirmDeleteHistory}
         onCancel={() => !deleting && setDeleteTarget(null)}
+      />
+
+      <CoachAssistant
+        resumeId={detail?.resume_id || null}
+        analysisId={detail?.id || null}
+        fileName={detail?.file_name}
+        jobTitle={detail?.job_title}
       />
     </AppShell>
   );
