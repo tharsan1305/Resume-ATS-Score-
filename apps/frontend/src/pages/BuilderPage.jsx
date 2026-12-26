@@ -25,6 +25,35 @@ const EMPTY_CONTENT = {
 const CONTENT_KEYS = Object.keys(EMPTY_CONTENT);
 const AUTOSAVE_DELAY_MS = 2000;
 
+/** The five resume templates. Values are stored in resume_drafts.template. */
+export const TEMPLATES = [
+  { value: "classic", label: "Minimal ATS-friendly" },
+  { value: "modern", label: "Modern professional" },
+  { value: "compact", label: "Technical" },
+  { value: "fresher", label: "Student / fresher" },
+  { value: "experienced", label: "Experienced professional" },
+];
+
+const SECTION_TITLES = {
+  summary: "Professional Summary",
+  skills: "Technical Skills",
+  education: "Education",
+  projects: "Projects",
+  experience: "Experience",
+  certifications: "Certifications",
+};
+
+const DEFAULT_ORDER = ["summary", "skills", "education", "projects", "experience", "certifications"];
+
+/** Section order on the printed page. Freshers lead with education and projects; experienced lead with experience. */
+const TEMPLATE_SECTION_ORDER = {
+  classic: DEFAULT_ORDER,
+  modern: DEFAULT_ORDER,
+  compact: ["summary", "skills", "projects", "experience", "education", "certifications"],
+  fresher: ["summary", "education", "projects", "skills", "experience", "certifications"],
+  experienced: ["summary", "experience", "skills", "projects", "education", "certifications"],
+};
+
 /** Keeps only the known resume fields, in a fixed order, so snapshots compare reliably. */
 function pickContent(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -105,6 +134,7 @@ export default function BuilderPage() {
   const [versions, setVersions] = useState([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
 
+  const sectionOrder = TEMPLATE_SECTION_ORDER[template] || DEFAULT_ORDER;
   const snapshot = makeSnapshot(title, template, content);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -320,7 +350,7 @@ export default function BuilderPage() {
         <div>
           <h1>AI Resume Builder</h1>
           <p className="subtitle">
-            Build an ATS-friendly resume from scratch with 3 templates, live preview, AI polish, version history and
+            Build an ATS-friendly resume from scratch with 5 templates, live preview, AI polish, version history and
             autosave.
           </p>
         </div>
@@ -393,9 +423,11 @@ export default function BuilderPage() {
                 style={{ width: "auto", minWidth: "145px" }}
                 onChange={(e) => setTemplate(e.target.value)}
               >
-                <option value="classic">Classic ATS</option>
-                <option value="modern">Modern Indigo</option>
-                <option value="compact">Compact Teal</option>
+                {TEMPLATES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
               </select>
               <button
                 type="button"
@@ -595,41 +627,13 @@ export default function BuilderPage() {
             </p>
           </div>
 
-          {content.summary && (
-            <div className="paper-section">
-              <h3>Professional Summary</h3>
-              <p className="paper-text">{content.summary}</p>
-            </div>
-          )}
-          {content.skills && (
-            <div className="paper-section">
-              <h3>Technical Skills</h3>
-              <p className="paper-text">{content.skills}</p>
-            </div>
-          )}
-          {content.education && (
-            <div className="paper-section">
-              <h3>Education</h3>
-              <p className="paper-text">{content.education}</p>
-            </div>
-          )}
-          {content.projects && (
-            <div className="paper-section">
-              <h3>Projects</h3>
-              <p className="paper-text">{content.projects}</p>
-            </div>
-          )}
-          {content.experience && (
-            <div className="paper-section">
-              <h3>Experience</h3>
-              <p className="paper-text">{content.experience}</p>
-            </div>
-          )}
-          {content.certifications && (
-            <div className="paper-section">
-              <h3>Certifications</h3>
-              <p className="paper-text">{content.certifications}</p>
-            </div>
+          {sectionOrder.map((key) =>
+            content[key] ? (
+              <div className="paper-section" key={key}>
+                <h3>{SECTION_TITLES[key]}</h3>
+                <p className="paper-text">{content[key]}</p>
+              </div>
+            ) : null
           )}
         </section>
       </div>

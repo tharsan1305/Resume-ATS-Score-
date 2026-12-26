@@ -3042,6 +3042,28 @@ textarea {
   color: #0d9488 !important;
 }
 
+/* Student / fresher: warm amber accent */
+.tpl-fresher .paper-header {
+  border-bottom-color: #d97706;
+}
+.tpl-fresher .paper-header h2 {
+  color: #92400e !important;
+}
+.tpl-fresher .paper-section h3 {
+  color: #b45309 !important;
+}
+
+/* Experienced professional: navy accent */
+.tpl-experienced .paper-header {
+  border-bottom-color: #1e3a8a;
+}
+.tpl-experienced .paper-header h2 {
+  color: #1e3a8a !important;
+}
+.tpl-experienced .paper-section h3 {
+  color: #1e3a8a !important;
+}
+
 .paper-text {
   margin: 0;
   font-size: 0.86rem;

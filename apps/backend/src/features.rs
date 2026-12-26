@@ -159,6 +159,8 @@ fn valid_template(raw: Option<&str>) -> &'static str {
     match raw.unwrap_or("classic").trim().to_lowercase().as_str() {
         "modern" => "modern",
         "compact" => "compact",
+        "fresher" => "fresher",
+        "experienced" => "experienced",
         _ => "classic",
     }
 }

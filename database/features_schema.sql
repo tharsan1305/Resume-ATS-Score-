@@ -129,3 +129,10 @@ create policy "Users manage own resume draft versions"
   on public.resume_draft_versions for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- 7. Resume Builder templates: allow the five templates (Phase 3).
+-- Re-created on every run so databases created with the earlier three-template check are upgraded.
+alter table public.resume_drafts drop constraint if exists resume_drafts_template_check;
+alter table public.resume_drafts
+  add constraint resume_drafts_template_check
+  check (template in ('classic', 'modern', 'compact', 'fresher', 'experienced'));
