@@ -133,6 +133,7 @@ pub fn create_router(state: AppState) -> Router {
         // Student Professional Profile & Developer Portfolio
         .merge(crate::profile::profile_routes())
         .merge(crate::coach_chat::coach_chat_routes())
+        .merge(crate::dashboard::dashboard_routes())
         // AI Resume Coach
         .route("/api/ai/status", get(ai_status))
         .route("/api/ai/config-status", get(ai_status))

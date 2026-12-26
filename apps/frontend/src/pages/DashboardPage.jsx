@@ -4,6 +4,7 @@ import AppShell from "../components/AppShell.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 import { IconPlus } from "../components/Icons.jsx";
 import CompareChecks from "../components/CompareChecks.jsx";
+import DashboardOverview from "../components/DashboardOverview.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { apiRequest, formatDate, friendlyError } from "../lib/api.js";
@@ -425,6 +426,8 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+
+      <DashboardOverview />
 
       {/* Compare any two saved checks */}
       <CompareChecks checks={checks} />

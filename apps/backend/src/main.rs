@@ -2,6 +2,7 @@ mod ai;
 mod ai_provider;
 mod auth;
 mod coach_chat;
+mod dashboard;
 mod db;
 mod features;
 mod job_importer;
