@@ -3851,3 +3851,30 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+/* Shared list and preview helpers (added for consistency) */
+.compare-list,
+.skeleton-list {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.extraction-preview {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.9rem;
+  background: var(--bg);
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 14rem;
+  overflow: auto;
+}
+
+/* Bordered panel for grouped form controls (used by the builder) */
+.form-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem;
+  margin-bottom: 1rem;
+}

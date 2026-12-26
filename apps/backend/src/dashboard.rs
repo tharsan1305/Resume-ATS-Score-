@@ -72,7 +72,6 @@ pub struct Overview {
 
 #[derive(FromRow)]
 struct LatestAnalysisRow {
-    id: Uuid,
     score: Option<i32>,
     missing_sections: SqlxJson<Value>,
     missing_keywords: SqlxJson<Value>,
@@ -344,7 +343,7 @@ async fn dashboard_overview(
     let counts = load_counts(pool, uid).await.map_err(|_| db_err())?;
 
     let latest: Option<LatestAnalysisRow> = sqlx::query_as::<_, LatestAnalysisRow>(
-        "SELECT id, score, missing_sections, missing_keywords
+        "SELECT score, missing_sections, missing_keywords
          FROM public.analyses
          WHERE user_id = $1
          ORDER BY created_at DESC
@@ -402,7 +401,6 @@ mod tests {
     #[test]
     fn low_score_recommends_coach_and_never_invents_skills() {
         let latest = LatestAnalysisRow {
-            id: Uuid::nil(),
             score: Some(55),
             missing_sections: SqlxJson(serde_json::json!(["Projects"])),
             missing_keywords: SqlxJson(serde_json::json!(["Docker"])),

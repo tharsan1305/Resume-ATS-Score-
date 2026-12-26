@@ -120,7 +120,7 @@ export default function ApplicationConfirmModal({
       aria-labelledby="jt-confirm-title"
     >
       <div className="jt-modal">
-        <div className="jt-modal-header">
+        <div className="jt-modal-head">
           <div>
             <h2 id="jt-confirm-title" className="jt-modal-title">
               Confirm External Application
@@ -166,7 +166,7 @@ export default function ApplicationConfirmModal({
             </div>
           </div>
 
-          <div className="jt-form-grid" style={{ marginTop: "0.75rem" }}>
+          <div className="jt-form-grid-2" style={{ marginTop: "0.75rem" }}>
             <div className="jt-field">
               <label>Application Date</label>
               <input
@@ -230,8 +230,8 @@ export default function ApplicationConfirmModal({
             </div>
           </div>
 
-          <div className="jt-modal-footer">
-            <button type="button" className="btn btn-outline" onClick={onClose}>
+          <div className="jt-modal-foot">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>

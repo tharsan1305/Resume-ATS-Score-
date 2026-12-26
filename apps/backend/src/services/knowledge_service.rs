@@ -210,9 +210,7 @@ const SUMMARY_SELECT: &str = "SELECT id, title, description, category, source_na
 pub struct Source {
     pub chunk_id: Uuid,
     pub document_title: String,
-    pub source_name: String,
     pub category: String,
-    pub chunk_index: i32,
     pub content: String,
     pub similarity: f64,
 }
@@ -406,7 +404,7 @@ pub async fn retrieve(
     }
 
     let sources: Vec<Source> = sqlx::query_as::<_, Source>(
-        "SELECT chunk_id, document_title, source_name, category, chunk_index, content, similarity
+        "SELECT chunk_id, document_title, category, content, similarity
          FROM public.match_ats_knowledge_chunks($1::vector, $2, $3, NULL::text)",
     )
     .bind(vector_literal(&vector))

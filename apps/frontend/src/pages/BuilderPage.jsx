@@ -710,8 +710,7 @@ export default function BuilderPage() {
           )}
 
           <fieldset
-            className="form-spacing"
-            style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: "0.6rem", padding: "0.75rem", marginBottom: "1rem" }}
+            className="form-spacing form-panel"
           >
             <legend>Job-specific tailoring and keywords</legend>
             <p className="hint">
@@ -785,8 +784,7 @@ export default function BuilderPage() {
           </fieldset>
 
           <fieldset
-            className="form-spacing"
-            style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: "0.6rem", padding: "0.75rem", marginBottom: "1rem" }}
+            className="form-spacing form-panel"
           >
             <legend>Sections on your resume</legend>
             <p className="hint">

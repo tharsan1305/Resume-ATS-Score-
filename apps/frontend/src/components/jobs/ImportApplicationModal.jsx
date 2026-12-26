@@ -185,8 +185,8 @@ export default function ImportApplicationModal({
       aria-modal="true"
       aria-labelledby="jt-import-title"
     >
-      <div className="jt-modal jt-modal-lg">
-        <div className="jt-modal-header">
+      <div className="jt-modal is-wide">
+        <div className="jt-modal-head">
           <div>
             <h2 id="jt-import-title" className="jt-modal-title">
               Import External Job Application
@@ -269,7 +269,7 @@ export default function ImportApplicationModal({
                   <div style={{ marginTop: "0.6rem" }}>
                     <button
                       type="button"
-                      className="btn btn-outline btn-sm"
+                      className="btn btn-secondary btn-sm"
                       onClick={() => setActiveTab("manual")}
                     >
                       Continue in Manual Entry
@@ -285,7 +285,7 @@ export default function ImportApplicationModal({
                     {duplicateInfo.id && onOpenExisting && (
                       <button
                         type="button"
-                        className="btn btn-outline btn-sm"
+                        className="btn btn-secondary btn-sm"
                         onClick={() => {
                           onClose();
                           onOpenExisting(duplicateInfo.id);
@@ -309,7 +309,7 @@ export default function ImportApplicationModal({
               {previewReady && (
                 <form
                   onSubmit={(e) => handleSave(e, "url")}
-                  className="jt-form-grid"
+                  className="jt-form-grid-2"
                   style={{ marginTop: "1rem" }}
                 >
                   <div className="jt-field">
@@ -399,18 +399,18 @@ export default function ImportApplicationModal({
                       onChange={(e) => updateField("job_description", e.target.value)}
                     />
                   </div>
-                  <div className="jt-modal-footer jt-field-full">
+                  <div className="jt-modal-foot jt-field-full">
                     {getSafeHref(fields.job_posting_url) && (
                       <a
                         href={getSafeHref(fields.job_posting_url)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="btn btn-outline"
+                        className="btn btn-secondary"
                       >
                         Open External Posting ↗
                       </a>
                     )}
-                    <button type="button" className="btn btn-outline" onClick={onClose}>
+                    <button type="button" className="btn btn-secondary" onClick={onClose}>
                       Cancel
                     </button>
                     <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -423,7 +423,7 @@ export default function ImportApplicationModal({
           )}
 
           {activeTab === "manual" && (
-            <form onSubmit={(e) => handleSave(e, "manual")} className="jt-form-grid">
+            <form onSubmit={(e) => handleSave(e, "manual")} className="jt-form-grid-2">
               {duplicateInfo && (
                 <div className="jt-alert jt-alert-warning jt-field-full">
                   <p style={{ margin: 0 }}>{duplicateInfo.message}</p>
@@ -568,8 +568,8 @@ export default function ImportApplicationModal({
                   onChange={(e) => updateField("job_description", e.target.value)}
                 />
               </div>
-              <div className="jt-modal-footer jt-field-full">
-                <button type="button" className="btn btn-outline" onClick={onClose}>
+              <div className="jt-modal-foot jt-field-full">
+                <button type="button" className="btn btn-secondary" onClick={onClose}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -600,7 +600,7 @@ export default function ImportApplicationModal({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-outline"
+                  className="btn btn-secondary"
                   onClick={() => setActiveTab("manual")}
                 >
                   Use Manual Entry

@@ -783,7 +783,7 @@ export default function JobDetailsModal({
             <>
               <form onSubmit={submitEvent} className="jt-form-section">
                 <h3>Add Event / Interview Round</h3>
-                <div className="jt-form-grid">
+                <div className="jt-form-grid-2">
                   <div className="jt-field">
                     <label>Event Type</label>
                     <select
@@ -885,7 +885,7 @@ export default function JobDetailsModal({
             <>
               <form onSubmit={attachDocument} className="jt-form-section">
                 <h3>Attach Saved Resume or Document</h3>
-                <div className="jt-form-grid">
+                <div className="jt-form-grid-2">
                   <div className="jt-field">
                     <label>Saved Resume</label>
                     <select
@@ -1389,6 +1389,9 @@ export default function JobDetailsModal({
                       <Link to={`/result/${matchResult.id}`} className="btn btn-secondary btn-sm">
                         View Full Report &rarr;
                       </Link>
+                      <Link to={`/coach?analysis=${encodeURIComponent(matchResult.id)}`} className="btn btn-secondary btn-sm">
+                        Improve with AI Coach
+                      </Link>
                     </div>
                   </div>
                   {matchResult.breakdown && (
@@ -1423,6 +1426,9 @@ export default function JobDetailsModal({
                             </span>
                             <Link to={`/result/${la.resume_analysis_id}`} className="btn btn-secondary btn-sm">
                               Open Report
+                            </Link>
+                            <Link to={`/coach?analysis=${encodeURIComponent(la.resume_analysis_id)}`} className="btn btn-secondary btn-sm">
+                              Improve with AI Coach
                             </Link>
                           </div>
                         </div>

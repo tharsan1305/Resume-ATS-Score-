@@ -1063,3 +1063,57 @@
   color: var(--amber-dark);
   border: 1px solid rgba(217, 119, 6, 0.25);
 }
+
+/* Shared pieces used by the confirm and import modals (added for consistency) */
+.jt-modal-title {
+  margin: 0;
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.jt-modal-sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.jt-icon-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.4rem;
+  line-height: 1;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.jt-icon-close:hover,
+.jt-icon-close:focus-visible {
+  color: var(--text);
+  background: var(--bg);
+}
+
+.jt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.jt-field-full {
+  grid-column: 1 / -1;
+}
+
+.jt-textarea {
+  width: 100%;
+  min-height: 90px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}

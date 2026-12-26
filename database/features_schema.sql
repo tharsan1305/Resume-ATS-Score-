@@ -157,3 +157,6 @@ create policy "Users manage own coach messages"
   on public.ai_coach_messages for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- Phase 8: keep the knowledge sources behind each coach answer (NULL = recorded before sources were stored).
+alter table public.ai_coach_messages add column if not exists sources jsonb;
