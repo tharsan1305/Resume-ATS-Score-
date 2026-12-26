@@ -59,3 +59,21 @@ Grounded Response + Verified Source References (or honest "general guidance")
 - Retrieved chunks, resumes, and job descriptions are treated strictly as **untrusted data**.
 - Never mix embeddings from incompatible models/dimensions (`DimensionMismatch` guard).
 - Never claim RAG was used when zero relevant chunks pass the similarity threshold.
+
+## 5. Implementation Status (Stages 4–7 and 9)
+
+- **Stage 4 (Done, text formats):** `services/knowledge_service.rs` chunks `.txt` and `.md` documents heading-aware (about 2800 characters per chunk, 400 overlap). Each document is hashed (SHA-256) and duplicates are refused. PDF and DOCX must be pasted as extracted text for now.
+- **Stage 5 (Partly done):** batch embedding (16 per request), all-or-nothing chunk storage, and delete. A document that fails to index is removed so it can be retried. Re-indexing an existing document needs its text to be posted again, because the original text is not stored.
+- **Stage 6 (Done):** `knowledge_service::retrieve` calls `match_ats_knowledge_chunks` with a threshold of 0.5 and top 4. Each lookup is logged to `ats_rag_queries` with chunk IDs and the similarity score only. No question or resume text is logged.
+- **Stage 7 (Done):** retrieved passages are wrapped in `<ats_knowledge>` as untrusted data and labelled [S1], [S2]... The model is told to cite them. If nothing clears the threshold, the answer is labelled general guidance.
+- **Stage 9 (Partly done):** the AI Resume Coach assistant (`/api/coach/chat`) uses retrieval and returns `sources` (title, category, similarity; passage text stays on the server). Other coach modules are not yet grounded.
+- **Stage 8 (Not done):** no standalone knowledge-assistant page. Sources are shown only for answers received in the current session.
+- **Stage 10 (Not done):** the live pgvector and RPC path has not been run against Supabase. Only the chunking, hashing, validation and prompt-building logic is unit tested.
+
+### Admin API (requires an admin account)
+- `POST /api/admin/knowledge` with `{ "title", "description", "category", "source_name", "file_type": "txt" | "md", "text" }`. Returns 201 with the indexed document, 409 for duplicates or a locked embedding model, and 400 for invalid input.
+- `GET /api/admin/knowledge` lists documents (latest 200).
+- `DELETE /api/admin/knowledge/{id}` removes a document and its chunks.
+
+### Embedding model lock
+The first successful ingestion writes the provider, model and dimension (768) to `ats_embedding_config`. Later ingestion with a different provider, model or dimension returns 409. Changing the model means deleting the knowledge documents and re-adding them.

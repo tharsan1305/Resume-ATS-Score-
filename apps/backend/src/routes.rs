@@ -134,6 +134,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(crate::profile::profile_routes())
         .merge(crate::coach_chat::coach_chat_routes())
         .merge(crate::dashboard::dashboard_routes())
+        .merge(crate::knowledge_routes::knowledge_admin_routes())
         // AI Resume Coach
         .route("/api/ai/status", get(ai_status))
         .route("/api/ai/config-status", get(ai_status))

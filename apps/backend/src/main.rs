@@ -7,6 +7,7 @@ mod db;
 mod features;
 mod job_importer;
 mod job_tracker;
+mod knowledge_routes;
 mod parser;
 mod profile;
 mod routes;

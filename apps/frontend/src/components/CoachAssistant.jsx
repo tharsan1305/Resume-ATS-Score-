@@ -92,7 +92,13 @@ export default function CoachAssistant({ resumeId, analysisId, fileName, jobTitl
       setMessages((prev) => [
         ...prev,
         { id: `local-q-${Date.now()}`, role: "user", content: q, created_at: now },
-        { id: `local-a-${Date.now()}`, role: "assistant", content: res.data.answer, created_at: now },
+        {
+          id: `local-a-${Date.now()}`,
+          role: "assistant",
+          content: res.data.answer,
+          created_at: now,
+          sources: Array.isArray(res.data.sources) ? res.data.sources : [],
+        },
       ]);
       setQuestion("");
     } catch (err) {
@@ -182,6 +188,14 @@ export default function CoachAssistant({ resumeId, analysisId, fileName, jobTitl
             </p>
             {/* Plain text only: AI output is never rendered as HTML. */}
             <p style={{ margin: "0.2rem 0 0", whiteSpace: "pre-wrap" }}>{m.content}</p>
+            {/* Sources are only known for answers received in this session, not for reloaded history. */}
+            {m.role === "assistant" && Array.isArray(m.sources) && (
+              <p className="hint" style={{ margin: "0.35rem 0 0" }}>
+                {Array.isArray(m.sources) && m.sources.length > 0
+                  ? `Sources: ${m.sources.map((s) => `[${s.id}] ${s.title}`).join(" • ")}`
+                  : "General guidance. No matching ATS knowledge was found for this question."}
+              </p>
+            )}
           </div>
         ))}
         {sending && <p className="hint">Coach is reading your resume…</p>}
